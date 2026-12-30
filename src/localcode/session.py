@@ -1,0 +1,73 @@
+"""JSONL session storage (system prompt is not stored; it is rebuilt on resume)."""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from pathlib import Path
+
+from .config import home_dir
+
+
+def sessions_dir() -> Path:
+    d = home_dir() / "sessions"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+class Session:
+    def __init__(self, path: Path, root: Path):
+        self.path, self.root = path, root
+
+    @classmethod
+    def new(cls, root: Path) -> Session:
+        sid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        s = cls(sessions_dir() / f"{sid}.jsonl", root)
+        s.path.write_text(json.dumps({"_meta": {"id": sid, "root": str(root)}}) + "\n")
+        return s
+
+    @classmethod
+    def open(cls, sid: str, root: Path) -> Session | None:
+        p = sessions_dir() / f"{sid}.jsonl"
+        return cls(p, root) if p.is_file() and "/" not in sid else None
+
+    @classmethod
+    def latest(cls, root: Path) -> Session | None:
+        files = sorted(sessions_dir().glob("*.jsonl"), key=lambda p: p.stat().st_mtime,
+                       reverse=True)
+        for p in files:
+            try:
+                meta = json.loads(p.open().readline()).get("_meta", {})
+            except (OSError, json.JSONDecodeError):
+                continue
+            if meta.get("root") == str(root):
+                return cls(p, root)
+        return None
+
+    @property
+    def id(self) -> str:
+        return self.path.stem
+
+    def append(self, msgs: list[dict]) -> None:
+        with self.path.open("a+", encoding="utf-8") as f:
+            f.seek(0, 2)
+            if f.tell() > 0:  # a crash may leave a torn last line: start on a fresh line
+                f.seek(f.tell() - 1)
+                if f.read(1) != "\n":
+                    f.write("\n")
+            for m in msgs:
+                f.write(json.dumps(m, ensure_ascii=False) + "\n")
+
+    def load(self) -> list[dict]:
+        out = []
+        for ln in self.path.read_text(encoding="utf-8").splitlines():
+            try:
+                d = json.loads(ln)
+            except json.JSONDecodeError:
+                continue  # tolerate a torn last line
+            if "_compact" in d:
+                out = []  # history before a /compact is superseded by the summary after it
+            elif "_meta" not in d:
+                out.append(d)
+        return out

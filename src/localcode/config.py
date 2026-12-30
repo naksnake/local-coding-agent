@@ -1,0 +1,94 @@
+"""Configuration: ~/.localcode/config.toml < project .localcode/config.toml < env vars."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from ipaddress import ip_address
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+def home_dir() -> Path:
+    return Path(os.environ.get("LOCALCODE_HOME", "~/.localcode")).expanduser()
+
+
+class Endpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_url: str
+    model: str = "local"
+    api_key: str = ""
+    timeout: float = 300.0
+    max_retries: int = Field(2, ge=0, le=10)
+
+
+class Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    backend: Literal["llama.cpp", "vllm"] = "llama.cpp"
+    mode: Literal["ask", "auto-edit", "plan"] = "ask"
+    max_steps: int = Field(25, ge=1, le=200)
+    # native: only API tool_calls; auto: native + parse <tool_call> text if none; text: text only
+    tool_call_mode: Literal["native", "auto", "text"] = "auto"
+    temperature: float = 0.2
+    max_tokens: int | None = None
+    bash_timeout: int = Field(120, ge=1, le=3600)
+    context_tokens: int = 8192  # used only for /tokens display
+    allowed_hosts: list[str] = Field(default_factory=list)  # extra non-local inference hosts
+    chat: Endpoint = Endpoint(base_url="http://127.0.0.1:8080/v1")
+    embedding: Endpoint = Endpoint(base_url="http://127.0.0.1:8081/v1", model="embed")
+
+
+ENV_MAP = {
+    "LOCALCODE_BACKEND": ("backend",),
+    "LOCALCODE_MODE": ("mode",),
+    "LOCALCODE_MAX_STEPS": ("max_steps",),
+    "LOCALCODE_TOOL_CALL_MODE": ("tool_call_mode",),
+    "LOCALCODE_CHAT_BASE_URL": ("chat", "base_url"),
+    "LOCALCODE_CHAT_MODEL": ("chat", "model"),
+    "LOCALCODE_CHAT_API_KEY": ("chat", "api_key"),
+    "LOCALCODE_EMBED_BASE_URL": ("embedding", "base_url"),
+    "LOCALCODE_EMBED_MODEL": ("embedding", "model"),
+}
+
+
+def _merge(a: dict, b: dict) -> dict:
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def _read(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    with path.open("rb") as f:
+        return tomllib.load(f)
+
+
+def load_config(root: Path, env: dict[str, str] | None = None) -> Config:
+    env = os.environ if env is None else env
+    user = _read(home_dir() / "config.toml")
+    proj = _read(root / ".localcode" / "config.toml")
+    # A repo must not be able to whitelist inference hosts for itself.
+    proj.pop("allowed_hosts", None)
+    data = _merge(user, proj)
+    for var, path in ENV_MAP.items():
+        if var in env and env[var] != "":
+            d = data
+            for p in path[:-1]:
+                d = d.setdefault(p, {})
+            d[path[-1]] = env[var]
+    return Config.model_validate(data)
+
+
+def is_local_endpoint(url: str, allowed_hosts: list[str]) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    if host in {"localhost", "ip6-localhost"} or host in {h.lower() for h in allowed_hosts}:
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False

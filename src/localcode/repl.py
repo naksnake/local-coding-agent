@@ -1,0 +1,149 @@
+"""Interactive REPL and rich UI."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+from prompt_toolkit import PromptSession
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.key_binding import KeyBindings
+from rich.console import Console
+from rich.syntax import Syntax
+
+from .agent import Agent, TurnResult, Ui
+from .config import Config, home_dir
+
+HELP = """\
+/help          顯示說明
+/clear         清除對話並開新 session
+/mode [m]      顯示或切換模式 (ask | auto-edit | plan)
+/tokens        顯示目前 context 估計用量
+/compact       用模型摘要壓縮對話
+/exit          離開
+輸入:Enter 送出;行尾加 \\ 或按 Alt+Enter 換行;Ctrl+C 中斷。"""
+
+STATUS_MSG = {
+    "max_steps": "已達最大步數", "loop": "偵測到重複工具呼叫", "bad_calls": "無效工具呼叫過多",
+}
+
+
+class RichUi(Ui):
+    def __init__(self, console: Console, out=None, quiet_tools: bool = False):
+        self.c = console
+        self.out = out or sys.stdout
+        self.quiet = quiet_tools
+        self._streamed = False
+
+    def token(self, s):
+        self.out.write(s)
+        self.out.flush()
+        self._streamed = True
+
+    def info(self, s):
+        self.c.print(s, style="dim", markup=False, highlight=False)
+
+    def warn(self, s):
+        self.c.print(f"⚠ {s}", style="yellow", markup=False, highlight=False)
+
+    def tool_start(self, name, args):
+        if self._streamed:
+            self.out.write("\n")
+            self._streamed = False
+        short = json.dumps(args, ensure_ascii=False)
+        self.c.print(f"▶ {name} {short[:160]}", style="cyan", markup=False, highlight=False)
+
+    def tool_result(self, name, text):
+        if not self.quiet:
+            first = text.strip().splitlines()[:3]
+            self.c.print("  " + "\n  ".join(x[:160] for x in first), style="dim", markup=False,
+                         highlight=False)
+
+
+def make_confirm(console: Console):
+    def confirm(title: str, detail: str) -> str:
+        console.print(f"\n[bold yellow]需要確認:{title}[/]")
+        if detail.lstrip().startswith(("---", "(new file")):
+            console.print(Syntax(detail, "diff", theme="ansi_dark"))
+        else:
+            console.print(detail, markup=False, highlight=False)
+        try:
+            return input("允許? [y/n/always] ").strip().lower() or "n"
+        except EOFError:
+            return "n"
+    return confirm
+
+
+def _prompt_session() -> PromptSession:
+    home_dir().mkdir(parents=True, exist_ok=True)
+    kb = KeyBindings()
+
+    @kb.add("enter")
+    def _(event):
+        buf = event.current_buffer
+        if buf.text.endswith("\\"):
+            buf.delete_before_cursor(1)
+            buf.insert_text("\n")
+        else:
+            buf.validate_and_handle()
+
+    @kb.add("escape", "enter")
+    def _(event):
+        event.current_buffer.insert_text("\n")
+
+    return PromptSession(history=FileHistory(str(home_dir() / "history")), multiline=True,
+                         key_bindings=kb, prompt_continuation="… ")
+
+
+def handle_result(res: TurnResult, console: Console) -> None:
+    if res.status == "error":
+        console.print(f"[red]錯誤:{res.text}[/]\n[dim]請確認 llama-server / vLLM 已啟動。[/]")
+    elif res.status == "interrupted":
+        console.print("\n[yellow]已中斷[/]")
+    elif res.status in STATUS_MSG:
+        console.print(f"\n[red]{res.text}[/]")
+
+
+def run_repl(agent: Agent, cfg: Config, console: Console,
+             new_session=lambda: None) -> int:
+    ps = _prompt_session()
+    console.print("[bold]localcode[/] — /help 查看指令,/exit 離開")
+    while True:
+        try:
+            text = ps.prompt(f"[{agent.perms.mode}] > ").strip()
+        except KeyboardInterrupt:
+            console.print("[dim](Ctrl+C) 輸入 /exit 或按 Ctrl+D 離開[/]")
+            continue
+        except EOFError:
+            return 0
+        if not text:
+            continue
+        if text.startswith("/"):
+            cmd, _, arg = text.partition(" ")
+            if cmd in ("/exit", "/quit"):
+                return 0
+            elif cmd == "/help":
+                console.print(HELP, markup=False)
+            elif cmd == "/clear":
+                agent.reset(new_session())
+                console.print("已清除對話。")
+            elif cmd == "/mode":
+                if arg.strip() in ("ask", "auto-edit", "plan"):
+                    agent.perms.mode = arg.strip()
+                console.print(f"mode: {agent.perms.mode}")
+            elif cmd == "/tokens":
+                est = agent.token_estimate()
+                used = agent.last_usage.get("prompt_tokens")
+                console.print(f"估計 {est} tokens / {cfg.context_tokens}"
+                              + (f"(伺服器回報 prompt_tokens={used})" if used else ""))
+            elif cmd == "/compact":
+                try:
+                    console.print(agent.compact())
+                except Exception as e:
+                    console.print(f"[red]壓縮失敗:{e}[/]")
+            else:
+                console.print(f"未知指令 {cmd},輸入 /help")
+            continue
+        res = agent.run_turn(text)
+        console.print()
+        handle_result(res, console)
