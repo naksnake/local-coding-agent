@@ -27,8 +27,8 @@ class Ui:
     def token(self, s: str) -> None: ...
     def info(self, s: str) -> None: ...
     def warn(self, s: str) -> None: ...
-    def tool_start(self, name: str, args: dict) -> None: ...
-    def tool_result(self, name: str, text: str) -> None: ...
+    def tool_start(self, name: str, args: dict, id: str = "") -> None: ...
+    def tool_result(self, name: str, text: str, id: str = "") -> None: ...
 
 
 @dataclass
@@ -72,9 +72,7 @@ class Agent:
         self.messages: list[dict] = messages or []
         self._saved = len(self.messages)
         self.last_usage: dict = {}
-        # A resumed conversation that contains web content stays tainted.
-        if any(f"<{UNTRUSTED_TAG}" in str(m.get("content") or "") for m in self.messages):
-            ctx.net.tainted = True
+        self._check_taint()
 
     # ---- history -------------------------------------------------------
     def _commit(self) -> None:
@@ -92,6 +90,16 @@ class Agent:
         self.last_usage = {}
         self.ctx.todos.clear()
         self.ctx.net.reset()
+
+    def _check_taint(self) -> None:
+        """A resumed conversation that contains web content stays tainted."""
+        if any(f"<{UNTRUSTED_TAG}" in str(m.get("content") or "") for m in self.messages):
+            self.ctx.net.tainted = True
+
+    def switch_session(self, session: Session, messages: list[dict]) -> None:
+        self.reset(session)
+        self.messages, self._saved = messages, len(messages)
+        self._check_taint()
 
     def set_net_mode(self, mode: str) -> None:
         self.ctx.net.mode = mode
@@ -208,12 +216,13 @@ class Agent:
         if len(parallel) > 1 and all(t is None or t.kind in ("read", "meta") or e
                                      for t, _, e in prepared):
             for i in parallel:
-                self.ui.tool_start(prepared[i][0].name, prepared[i][1])
+                self.ui.tool_start(prepared[i][0].name, prepared[i][1], calls[i].id)
             with ThreadPoolExecutor(max_workers=min(8, len(parallel))) as ex:
                 futs = {i: ex.submit(self._safe_run, prepared[i][0], prepared[i][1])
                         for i in parallel}
                 for i, f in futs.items():
                     results[i] = f.result()
+                    self.ui.tool_result(calls[i].name, results[i], calls[i].id)
             todo = [i for i in range(len(calls)) if i not in futs]
         else:
             todo = list(range(len(calls)))
@@ -221,12 +230,11 @@ class Agent:
             tool, args, err = prepared[i]
             if err is not None:
                 results[i] = err
-                continue
-            self.ui.tool_start(tool.name, args)
-            ok, why = self.perms.authorize(tool, args, self.ctx)
-            results[i] = self._safe_run(tool, args) if ok else why
-        for c, r in zip(calls, results, strict=True):
-            self.ui.tool_result(c.name, r)
+            else:
+                self.ui.tool_start(tool.name, args, calls[i].id)
+                ok, why = self.perms.authorize(tool, args, self.ctx)
+                results[i] = self._safe_run(tool, args) if ok else why
+            self.ui.tool_result(calls[i].name, results[i], calls[i].id)
         return results, bad, looped
 
     def _prepare(self, c: ToolCall):

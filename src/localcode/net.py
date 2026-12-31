@@ -41,6 +41,11 @@ def clean_ctrl(s: str) -> str:
     return _CTRL.sub("", s)
 
 
+def visible(s: str) -> str:
+    """Escape control / bidi characters so an approval prompt cannot hide part of itself."""
+    return "".join(c if c in "\n\t" or c.isprintable() else repr(c)[1:-1] for c in s)
+
+
 def wrap_untrusted(content: str, source: str) -> str:
     body = clean_ctrl(content)
     while _FORGED_TAG.search(body):  # repeat: removal must not assemble a new tag

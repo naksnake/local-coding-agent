@@ -41,6 +41,12 @@ class Ctx:
     index: object = None  # localcode.rag.Index
     indexer: object = None  # localcode.rag.BackgroundIndexer
 
+    originals: dict[Path, bytes | None] = field(default_factory=dict)  # before our first write
+
+    def record(self, p: Path) -> None:
+        if p not in self.originals:
+            self.originals[p] = p.read_bytes() if p.exists() else None
+
     def __post_init__(self):
         if self.net is None:
             self.net = NetState(self.cfg.network, self.cfg.network.mode)
@@ -166,6 +172,7 @@ class WriteFile(Tool):
         p = ctx.writable(a["path"])
         if p.is_dir():
             raise ToolError("path is a directory")
+        ctx.record(p)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("w", encoding="utf-8", newline="") as f:
             f.write(a["content"])
@@ -210,6 +217,7 @@ class EditFile(Tool):
 
     def run(self, a, ctx):
         p, _, new = self._apply(a, ctx)
+        ctx.record(p)
         with p.open("w", encoding="utf-8", newline="") as f:
             f.write(new)
         for cb in ctx.on_write:

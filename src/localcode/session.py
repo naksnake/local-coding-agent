@@ -45,6 +45,31 @@ class Session:
                 return cls(p, root)
         return None
 
+    @classmethod
+    def list(cls, root: Path, limit: int = 50) -> list[dict]:
+        """Sessions of this project, newest first: {id, title, mtime}."""
+        out = []
+        files = sorted(sessions_dir().glob("*.jsonl"), key=lambda p: p.stat().st_mtime,
+                       reverse=True)
+        for p in files:
+            title = ""
+            try:
+                with p.open(encoding="utf-8") as f:
+                    if json.loads(f.readline()).get("_meta", {}).get("root") != str(root):
+                        continue
+                    for ln in f:
+                        m = json.loads(ln)
+                        if m.get("role") == "user":
+                            title = str(m.get("content") or "").strip()[:80]
+                            break
+            except (OSError, ValueError, AttributeError):
+                if not title:
+                    continue
+            out.append({"id": p.stem, "title": title or p.stem, "mtime": p.stat().st_mtime})
+            if len(out) >= limit:
+                break
+        return out
+
     @property
     def id(self) -> str:
         return self.path.stem

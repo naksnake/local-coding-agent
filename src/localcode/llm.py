@@ -85,7 +85,10 @@ class OpenAICompatClient(LLMClient):
                 raise _Retry(f"HTTP {r.status_code}: {r.read().decode(errors='replace')[:500]}")
             if r.status_code >= 400:
                 raise LLMError(f"HTTP {r.status_code}: {r.read().decode(errors='replace')[:500]}")
+            aborted = getattr(on_token, "aborted", None)  # set by callers that can cancel
             for line in r.iter_lines():
+                if aborted and aborted():
+                    raise LLMError("aborted")
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()

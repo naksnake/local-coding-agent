@@ -13,7 +13,7 @@ from rich.syntax import Syntax
 
 from .agent import Agent, TurnResult, Ui
 from .config import Config, home_dir
-from .net import clean_ctrl
+from .net import clean_ctrl, visible
 
 HELP = """\
 /help          顯示說明
@@ -54,25 +54,30 @@ class RichUi(Ui):
     def diff(self, detail: str) -> None:
         show_detail(self.c, detail)
 
-    def tool_start(self, name, args):
+    def tool_start(self, name, args, id=""):
         if self._streamed:
             self.out.write("\n")
             self._streamed = False
         short = json.dumps(args, ensure_ascii=False)
         self.c.print(f"▶ {name} {short[:160]}", style="cyan", markup=False, highlight=False)
 
-    def tool_result(self, name, text):
-        if not self.quiet:
-            first = clean_ctrl(text).strip().splitlines()
-            if name != "todo_write":
-                first = first[:3]
-            self.c.print("  " + "\n  ".join(x[:160] for x in first), style="dim", markup=False,
-                         highlight=False)
+    def tool_result(self, name, text, id=""):
+        if self.quiet:
+            return
+        lines = clean_ctrl(text).strip().splitlines()
+        if name == "bash":  # the end matters: failures and the exit code are there
+            keep = 3 if text.rstrip().endswith("[exit code 0]") else 15
+            if len(lines) > keep + 1:
+                lines = [f"... ({len(lines) - keep} 行省略)", *lines[-keep:]]
+        elif name != "todo_write":
+            lines = lines[:3]
+        self.c.print("  " + "\n  ".join(x[:160] for x in lines), style="dim", markup=False,
+                     highlight=False)
 
 
 def show_detail(console: Console, detail: str) -> None:
     """Print a diff / command with control characters visible, so nothing can hide."""
-    detail = "".join(c if c in "\n\t" or c.isprintable() else repr(c)[1:-1] for c in detail)
+    detail = visible(detail)
     if detail.lstrip().startswith(("---", "(new file")):
         console.print(Syntax(detail, "diff", theme="ansi_dark"))
     else:

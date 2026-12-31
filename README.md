@@ -22,6 +22,17 @@ Exit code:0 成功、1 執行/連線錯誤、2 設定或用法錯誤、3 代理�
 
 REPL 指令:`/help /clear /mode /net /model /index /tokens /compact /exit`。行尾 `\` 或 Alt+Enter 換行。
 
+## 瀏覽器介面
+```bash
+uv run localcode web                # 在專案目錄執行,開啟印出的網址(--open 自動開瀏覽器)
+```
+- 對話紀錄側欄、串流回覆、可展開的工具卡片、確認前先看 diff、變更面板(可逐檔還原)、停止鍵(Esc)、
+  權限 / 聯網 / 模型切換、索引、context 用量、`@` 引用檔案、`/` 指令、深淺色、手機版面。
+- 與終端機共用同一套權限、沙盒與 session;一次進行一件工作,多個分頁會同步。
+- 只綁 127.0.0.1,每次啟動產生新權杖;檢查 Host / Origin;嚴格 CSP,不載入任何外部資源。
+  遠端使用請走 SSH tunnel:`ssh -L 8765:127.0.0.1:8765 <host>`。
+- 變更面板與還原只涵蓋寫檔工具,不含指令造成的改動;重啟後重新計算。
+
 ## Docker 沙盒與服務(S2)
 ```bash
 docker build -t localcode-sandbox deploy/sandbox   # 沙盒映像(python/node/git/ripgrep)

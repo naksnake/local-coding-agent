@@ -55,7 +55,8 @@ def _kill_group(p: subprocess.Popen) -> None:
         pass
 
 
-def default_runner(argv, timeout=None, cwd=None, env=None) -> tuple[int, str]:
+def default_runner(argv, timeout=None, cwd=None, env=None,
+                   cancelled: Callable[[], bool] | None = None) -> tuple[int, str]:
     try:
         p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -70,6 +71,8 @@ def default_runner(argv, timeout=None, cwd=None, env=None) -> tuple[int, str]:
             while True:
                 if time.monotonic() > deadline:
                     raise TimeoutError(cap.text())
+                if cancelled and cancelled():
+                    raise KeyboardInterrupt
                 if sel.select(0.05):
                     data = os.read(p.stdout.fileno(), 65536)
                     if not data:
@@ -240,7 +243,8 @@ class HostSandbox(Sandbox):
         return truncate(out) + f"\n[exit code {rc}]"
 
 
-def make_sandbox(cfg: Config, root: Path, host_confirmed: bool = False) -> Sandbox:
+def make_sandbox(cfg: Config, root: Path, host_confirmed: bool = False,
+                 runner: Runner = default_runner) -> Sandbox:
     if cfg.sandbox.mode == "host":
-        return HostSandbox(root, host_confirmed)
-    return DockerSandbox(cfg, root)
+        return HostSandbox(root, host_confirmed, runner)
+    return DockerSandbox(cfg, root, runner)

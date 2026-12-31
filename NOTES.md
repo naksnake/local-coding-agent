@@ -3,6 +3,7 @@
 - S1 核心、S2 沙盒與一鍵啟動、S3 模型管理、S4 聯網、S5 索引/codebase_search;功能清單見 README。
 - 完善:串流錯誤回報、指令輸出上限、沙盒遮蔽敏感檔且不以 root 執行、自動放行也顯示 diff、
   context 警告、up 依模型檔選服務並即時顯示進度、init 寫入 models.dir/context_tokens。
+- WebUI:`localcode web`(webui.py + static/,無新依賴);CLI 與 WebUI 共用 runtime.py 組裝。
 ## 未完成
 - 無規格內項目。刻意不做:tree-sitter、reranker、eval、bench、keyring、CI、Windows 等。
 ## 如何執行
@@ -25,4 +26,5 @@
 6. SearXNG:`uv run localcode up --search`;REPL 請它搜尋並抓網頁;確認 healthcheck 為 healthy
 7. taint:抓網頁後要求改檔,應出現「需人工確認」;`/clear` 後解除
 8. RAG:`uv run localcode index`;問「哪裡處理 X」;換 embedding 模型後應提示 `--rebuild`
-9. 沙盒限制:REPL 跑 `cat .env`(應被擋)、`curl example.com`(應無網路)
+9. WebUI:`uv run localcode web`,用真實模型跑一輪,測停止鍵、確認框、還原
+10. 沙盒限制:REPL 跑 `cat .env`(應被擋)、`curl example.com`(應無網路)

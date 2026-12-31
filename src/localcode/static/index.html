@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>localcode</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside id="side">
+  <div class="brand"><b>localcode</b><span id="project"></span></div>
+  <button id="new" class="primary">+ 新對話</button>
+  <nav id="sessions" aria-label="對話紀錄"></nav>
+  <section class="settings">
+    <label>模型 <select id="model"></select></label>
+    <label>聯網 <select id="net"><option value="off">關閉</option><option value="ask">逐網域詢問</option><option value="allowlist">僅允許清單</option></select></label>
+    <div class="row"><span id="index"></span><button id="reindex"></button></div>
+    <div class="row"><span id="sandbox"></span></div>
+  </section>
+</aside>
+<main>
+  <header>
+    <button id="menu" aria-label="開關側欄">☰</button>
+    <h1 id="title">新對話</h1>
+    <span id="taint" hidden title="對話含網頁內容,寫檔與指令一律需要你確認;開新對話即解除">含網頁內容</span>
+    <button id="meter" title="context 用量;按一下壓縮對話"><i></i><span></span></button>
+    <button id="toggle-changes">變更 <b id="count">0</b></button>
+  </header>
+  <div id="log" role="log" aria-live="polite"></div>
+  <button id="bottom" hidden>↓ 最新</button>
+  <div id="todos" hidden></div>
+  <div id="prompt" hidden role="alertdialog" aria-label="需要確認"></div>
+  <form id="form">
+    <ul id="menu-list" hidden></ul>
+    <textarea id="input" rows="1" placeholder="描述你要做的事…(@ 引用檔案,/ 指令)" aria-label="訊息"></textarea>
+    <div class="bar">
+      <div id="modes" role="radiogroup" aria-label="權限模式">
+        <button type="button" data-mode="plan" title="只讀不改,先提出計畫">計畫</button>
+        <button type="button" data-mode="ask" title="寫檔與指令都先詢問">逐次詢問</button>
+        <button type="button" data-mode="auto-edit" title="自動允許寫檔,指令仍會詢問">自動編輯</button>
+      </div>
+      <span id="status"></span>
+      <button id="send" class="primary">送出</button>
+      <button id="stop" type="button" hidden>停止</button>
+    </div>
+  </form>
+</main>
+<aside id="changes" hidden>
+  <header><h2>變更</h2><button id="close-changes" aria-label="關閉">×</button></header>
+  <p class="hint">啟動後由寫檔工具修改的檔案(不含指令造成的改動)</p>
+  <div id="change-list"></div>
+</aside>
+<div id="fatal" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -6,7 +6,6 @@ Exit codes: 0 ok, 1 runtime/LLM error, 2 usage/config error, 3 agent aborted
 
 from __future__ import annotations
 
-import atexit
 import sys
 from pathlib import Path
 
@@ -15,36 +14,19 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from . import ops
-from .agent import Agent
-from .config import Config, home_dir, is_local_endpoint, load_config
+from .config import Config, home_dir, load_config
 from .hw import HW, detect
 from .llm import OpenAICompatClient
 from .models import LABEL, ModelError, ModelManager, recommend
 from .models import search as catalog_search
-from .permissions import Permissions
-from .rag import BackgroundIndexer, Index, RagError
+from .rag import Index, RagError
 from .repl import RichUi, handle_result, make_confirm, run_repl
-from .sandbox import make_sandbox
+from .runtime import StartupError, build_agent, exit_on_signals, is_tty, pick_session, prepare
 from .session import Session
-from .tools import Ctx, default_tools
-from .webtools import web_tools
 
 app = typer.Typer(add_completion=False, help="localcode — 本地版 agentic coding assistant")
 EXIT = {"ok": 0, "length": 0, "error": 1, "max_steps": 3, "loop": 3, "bad_calls": 3,
         "interrupted": 130}
-
-
-def check_endpoint(cfg: Config, interactive: bool, console: Console) -> bool:
-    url = cfg.chat.base_url
-    if is_local_endpoint(url, cfg.allowed_hosts):
-        return True
-    console.print(f"[yellow]警告:推論端點 {url} 不是 localhost 或 allowed_hosts 內的位址,"
-                  "對話內容將送往該主機。[/]")
-    if not interactive:
-        console.print("[red]非互動模式拒絕連線;請在 ~/.localcode/config.toml 設定 "
-                      "allowed_hosts。[/]")
-        return False
-    return input("仍要繼續? [y/N] ").strip().lower() == "y"
 
 
 @app.callback(invoke_without_command=True)
@@ -63,85 +45,72 @@ def main(
     if ctx.invoked_subcommand:
         return
     console = Console(stderr=True)
-    root = root.expanduser().resolve()
-    if not root.is_dir():
-        console.print(f"[red]根目錄不存在:{root}[/]")
-        raise typer.Exit(2)
-    try:
-        cfg = load_config(root)
-        if mode:
-            cfg = Config.model_validate({**cfg.model_dump(), "mode": mode})
-    except (ValidationError, ValueError, OSError) as e:
-        console.print(f"[red]設定錯誤:{e}[/]")
-        raise typer.Exit(2) from None
     interactive = prompt is None
-    if interactive and not sys.stdin.isatty():
+    if interactive and not is_tty():
         console.print("[red]stdin 不是終端機;請用 -p 指定提示。[/]")
         raise typer.Exit(2)
-    if not check_endpoint(cfg, interactive, console):
-        raise typer.Exit(2)
-    if root in (Path.home().resolve(), Path(root.anchor)):
-        console.print(f"[yellow]警告:專案根目錄是 {root},工具可存取範圍非常大。建議切到專案目錄。[/]")
-        if not interactive or input("仍要繼續? [y/N] ").strip().lower() != "y":
-            raise typer.Exit(2)
-    if "context_tokens" not in cfg.model_fields_set:
-        deploy = ops.deploy_dir(cfg)
-        served = (ops.read_env(deploy / ".env") | ops.read_env(deploy / ".env.models"))
-        if served.get("CHAT_CTX", "").isdigit():
-            cfg.context_tokens = int(served["CHAT_CTX"])
-
-    session = (Session.open(session_id, root) if session_id
-               else Session.latest(root) if resume else None)
-    if (resume or session_id) and session is None:
-        console.print("[red]找不到可接續的 session。[/]")
-        raise typer.Exit(2)
-    messages = session.load() if session else []
-    session = session or Session.new(root)
-
-    tools = default_tools()
-    if cfg.network.mode != "off":
-        tools.update(web_tools())
-    cctx = Ctx(root, cfg)
-    if cfg.sandbox.mode == "host":
-        console.print("[yellow]警告:sandbox.mode=host,bash 將直接在本機執行(無容器隔離),"
-                      "僅套用危險指令黑名單。[/]")
-        ok = allow_host or (interactive and input("確認以 host 模式執行 bash? [y/N] ")
-                            .strip().lower() == "y")
-        if not ok:
-            console.print("[red]未確認 host 模式;請改用 docker 沙盒或加 --allow-host。[/]")
-            raise typer.Exit(2)
-        cctx.sandbox = make_sandbox(cfg, root, host_confirmed=True)
-    else:
-        cctx.sandbox = make_sandbox(cfg, root)
-        if not cctx.sandbox.available():
-            console.print("[yellow]警告:Docker 不可用,bash 工具將無法執行"
-                          "(不會降級為 host)。執行 `localcode doctor` 檢查。[/]")
-    atexit.register(cctx.sandbox.close)
-    out_console = Console(stderr=True)
-    ui = RichUi(out_console, quiet_tools=not interactive)
-    confirm = make_confirm(out_console) if interactive else None
-    perms = Permissions(cfg.mode, confirm, auto_bash=allow_bash)
-    perms.show = ui.diff
-    cctx.net.confirm = confirm
-    client = OpenAICompatClient(cfg)
-    cctx.index = Index(root, cfg, client)
-    cctx.indexer = BackgroundIndexer(cctx.index)
-    cctx.on_write.append(cctx.indexer.notify_write)
-    if cfg.rag.auto_update and cctx.index.exists():
-        cctx.indexer.submit()  # pick up changes made outside localcode
-    agent = Agent(cfg, client, cctx, tools, perms, ui, session, messages)
+    try:
+        root, cfg = prepare(root, mode, interactive, allow_host, console)
+        session, messages = pick_session(root, resume, session_id)
+    except StartupError as e:
+        console.print(str(e), style="red", markup=False)
+        raise typer.Exit(2) from None
+    exit_on_signals()
+    ui = RichUi(console, quiet_tools=not interactive)
+    agent = build_agent(root, cfg, ui, make_confirm(console) if interactive else None, session,
+                        messages, auto_bash=allow_bash, show=ui.diff)
+    ctx_ = agent.ctx
+    if cfg.sandbox.mode == "docker" and not ctx_.sandbox.available():
+        console.print("[yellow]警告:Docker 不可用,bash 工具將無法執行"
+                      "(不會降級為 host)。執行 `localcode doctor` 檢查。[/]")
     if interactive:
         if messages:
             console.print(f"[dim]已接續 session {session.id}({len(messages)} 則訊息)[/]")
-        code = run_repl(agent, cfg, out_console, lambda: Session.new(root))
-        cctx.indexer.stop()
+        code = run_repl(agent, cfg, console, lambda: Session.new(root))
+        ctx_.indexer.stop()
         raise typer.Exit(code)
     res = agent.run_turn(prompt)
-    if not cctx.indexer.wait():  # refresh files this run wrote; the rest resumes next time
-        cctx.indexer.stop()
+    if not ctx_.indexer.wait():  # refresh files this run wrote; the rest resumes next time
+        ctx_.indexer.stop()
     sys.stdout.write("\n")
-    handle_result(res, out_console)
+    handle_result(res, console)
     raise typer.Exit(EXIT.get(res.status, 1))
+
+
+@app.command()
+def web(port: int = typer.Option(8765, "--port", help="本機連接埠(0 = 自動)"),
+        open_browser: bool = typer.Option(False, "--open", help="自動開啟瀏覽器"),
+        resume: bool = typer.Option(False, "--resume", "-r", help="接續此專案最近一次 session"),
+        mode: str = typer.Option(None, "--mode", help="ask | auto-edit | plan"),
+        root: Path = typer.Option(Path("."), "--root", help="專案根目錄"),
+        allow_host: bool = typer.Option(False, "--allow-host",
+                                        help="確認使用 sandbox.mode=host(無容器隔離)")):
+    """啟動瀏覽器介面(只綁 127.0.0.1,需要啟動時印出的權杖網址)。"""
+    from .webui import WebApp, serve
+
+    console = Console(stderr=True)
+    try:
+        root, cfg = prepare(root, mode, is_tty(), allow_host, console)
+        session, messages = pick_session(root, resume, None)
+    except StartupError as e:
+        console.print(str(e), style="red", markup=False)
+        raise typer.Exit(2) from None
+    exit_on_signals()
+    try:
+        server = serve(WebApp(root, cfg, session, messages), port)
+    except OSError as e:
+        console.print(f"無法使用連接埠 {port}:{e.strerror}(可用 --port 換一個)", style="red")
+        raise typer.Exit(1) from None
+    typer.echo(f"localcode web:{server.url}\n(網址含權杖,請勿分享;Ctrl+C 結束)")
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(server.url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.app.shutdown()
+        typer.echo("已結束。")
 
 
 def _cfg_or_exit() -> Config:
