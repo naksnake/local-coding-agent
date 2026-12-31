@@ -335,7 +335,7 @@ class ModelManager:
         if role == "embedding":
             return {"EMBED_MODEL_FILE": f"{rec['dir']}/{rec['main_file']}",
                     "EMBED_POOLING": rec.get("pooling", "mean"),
-                    "EMBED_NGL": "99" if gpu else "0"}
+                    "EMBED_NGL": "99" if gpu and backend == "llama.cpp" else "0"}
         if backend == "llama.cpp":
             return {"CHAT_MODEL_FILE": f"{rec['dir']}/{rec['main_file']}", "CHAT_CTX": str(ctx),
                     "CHAT_NGL": "99" if gpu else "0"}
@@ -343,7 +343,7 @@ class ModelManager:
                 "CHAT_CTX": str(ctx)}  # trust_remote_code is never enabled
 
     def _compose(self, profile: str, gpu: bool, *args: str) -> tuple[int, str]:
-        g = gpu and profile == "llamacpp"
+        g = gpu and self.cfg.backend == "llama.cpp"
         return self.runner(ops.compose_cmd(self.deploy, [profile], g, *args), 1800)
 
     def _restart_and_check(self, service, profile, role, gpu) -> str | None:

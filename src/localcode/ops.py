@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import shutil
+import subprocess
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,14 +50,53 @@ def compose_cmd(deploy: Path, profiles: list[str] | tuple[str, ...], gpu: bool,
     return [*cmd, *args]
 
 
-def default_profiles(cfg: Config, search: bool) -> list[str]:
-    return ["llamacpp" if cfg.backend == "llama.cpp" else "vllm", *(["search"] if search else [])]
+SERVICE_PROFILE = {"llamacpp-chat": "llamacpp", "llamacpp-embed": "llamacpp", "vllm": "vllm",
+                   "searxng": "search"}
+
+
+def passthrough_runner(argv, timeout=None, cwd=None, env=None) -> tuple[int, str]:
+    """Show compose progress live instead of capturing it."""
+    try:
+        return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout).returncode, ""
+    except FileNotFoundError:
+        return 127, f"{argv[0]}: command not found"
+    except subprocess.TimeoutExpired:
+        return 1, "timed out"
+
+
+def up_services(cfg: Config, search: bool) -> tuple[list[str], str]:
+    """(services to start, note / error). Embedding runs on llama.cpp for both backends and
+    is only started when its model file exists."""
+    d = deploy_dir(cfg)
+    env = read_env(d / ".env") | read_env(d / ".env.models")
+    chat = "llamacpp-chat" if cfg.backend == "llama.cpp" else "vllm"
+    services, note = [chat], ""
+    models = env.get("MODELS_DIR")
+    base = (d / Path(models).expanduser()) if models else None
+    if base and chat == "llamacpp-chat" and \
+            not (base / env.get("CHAT_MODEL_FILE", "chat.gguf")).is_file():
+        return [], (f"找不到 chat 模型檔(於 {base})。先執行 localcode model pull <id> 與 "
+                    "localcode model use <id>,或把檔案放進去。")
+    if base and (base / env.get("EMBED_MODEL_FILE", "embed.gguf")).is_file():
+        services.append("llamacpp-embed")
+    elif base:
+        note = "未找到 embedding 模型檔,略過 embedding 服務(codebase_search 只能用關鍵字)。"
+    else:
+        services.append("llamacpp-embed")
+    if search:
+        services.append("searxng")
+    return services, note
 
 
 def compose_up(cfg: Config, search: bool, runner: Runner = default_runner) -> tuple[int, str]:
     d = deploy_dir(cfg)
+    services, note = up_services(cfg, search)
+    if not services:
+        return 1, note
     gpu = read_env(d / ".env").get("LOCALCODE_GPU") == "1" and cfg.backend == "llama.cpp"
-    return runner(compose_cmd(d, default_profiles(cfg, search), gpu, "up", "-d", "--wait"), 1800)
+    profiles = list(dict.fromkeys(SERVICE_PROFILE[s] for s in services))
+    rc, out = runner(compose_cmd(d, profiles, gpu, "up", "-d", "--wait", *services), 1800)
+    return rc, "\n".join(x for x in (note, out) if x)
 
 
 def compose_down(cfg: Config, runner: Runner = default_runner) -> tuple[int, str]:
@@ -69,7 +109,8 @@ def render_env(a: dict) -> str:
     lines = {
         "MODELS_DIR": a["models_dir"], "CHAT_MODEL_FILE": a["chat_file"], "CHAT_CTX": a["ctx"],
         "CHAT_NGL": "99" if a["gpu"] else "0", "EMBED_MODEL_FILE": a["embed_file"],
-        "EMBED_NGL": "99" if a["gpu"] else "0", "EMBED_POOLING": "mean",
+        # vLLM takes most of the GPU, so its companion embedding server stays on the CPU
+        "EMBED_NGL": "99" if a["gpu"] and a["backend"] == "llama.cpp" else "0", "EMBED_POOLING": "mean",
         "VLLM_MODEL": a["vllm_model"], "VLLM_TOOL_PARSER": a["vllm_parser"],
         "SEARXNG_SECRET": a.get("searx_secret") or secrets.token_hex(24),
         "LOCALCODE_GPU": "1" if a["gpu"] else "0",
@@ -78,11 +119,12 @@ def render_env(a: dict) -> str:
 
 
 def render_config(a: dict) -> str:
-    return (f'backend = "{a["backend"]}"\nmax_steps = 25\n\n'
-            '[chat]\nbase_url = "http://127.0.0.1:8080/v1"\n'
-            'model = "local"\n\n'
+    return (f'backend = "{a["backend"]}"\nmax_steps = 25\n'
+            f'context_tokens = {int(a["ctx"])}\n\n'
+            '[chat]\nbase_url = "http://127.0.0.1:8080/v1"\nmodel = "local"\n\n'
             '[embedding]\nbase_url = "http://127.0.0.1:8081/v1"\nmodel = "embed"\n\n'
-            f'[sandbox]\nmode = "{a["sandbox"]}"\n')
+            f'[sandbox]\nmode = "{a["sandbox"]}"\n\n'
+            f'[models]\ndir = {json.dumps(a["models_dir"])}\n')
 
 
 def write_private(path: Path, text: str) -> None:
@@ -110,7 +152,11 @@ def check_docker(cfg: Config, runner: Runner, deploy: Path) -> list[Check]:
     img = Check("沙盒映像", "ok", cfg.sandbox.image) if rc == 0 else Check(
         "沙盒映像", "fail", f"{cfg.sandbox.image} 不存在",
         f"docker build -t {cfg.sandbox.image} {deploy / 'sandbox'}")
-    return [Check("Docker", "ok"), img]
+    out = [Check("Docker", "ok"), img]
+    if os.getuid() == 0:
+        out.append(Check("沙盒使用者", "warn", "以 root 執行 localcode;容器改用 uid 1000",
+                         "容器可能無法寫入 root 擁有的專案;建議用一般使用者執行"))
+    return out
 
 
 def check_tool_calling(cfg: Config, client: LLMClient) -> list[Check]:

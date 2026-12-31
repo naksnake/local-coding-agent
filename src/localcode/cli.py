@@ -80,6 +80,15 @@ def main(
         raise typer.Exit(2)
     if not check_endpoint(cfg, interactive, console):
         raise typer.Exit(2)
+    if root in (Path.home().resolve(), Path(root.anchor)):
+        console.print(f"[yellow]警告:專案根目錄是 {root},工具可存取範圍非常大。建議切到專案目錄。[/]")
+        if not interactive or input("仍要繼續? [y/N] ").strip().lower() != "y":
+            raise typer.Exit(2)
+    if "context_tokens" not in cfg.model_fields_set:
+        deploy = ops.deploy_dir(cfg)
+        served = (ops.read_env(deploy / ".env") | ops.read_env(deploy / ".env.models"))
+        if served.get("CHAT_CTX", "").isdigit():
+            cfg.context_tokens = int(served["CHAT_CTX"])
 
     session = (Session.open(session_id, root) if session_id
                else Session.latest(root) if resume else None)
@@ -112,6 +121,7 @@ def main(
     ui = RichUi(out_console, quiet_tools=not interactive)
     confirm = make_confirm(out_console) if interactive else None
     perms = Permissions(cfg.mode, confirm, auto_bash=allow_bash)
+    perms.show = ui.diff
     cctx.net.confirm = confirm
     client = OpenAICompatClient(cfg)
     cctx.index = Index(root, cfg, client)
@@ -168,6 +178,9 @@ def init(yes: bool = typer.Option(False, "--yes", "-y", help="全部採用預設
         "ctx": ask("context 長度", "16384"),
         "sandbox": ask("bash 沙盒 (docker / host)", "docker"),
     }
+    if not str(a["ctx"]).isdigit():
+        typer.echo("context 長度必須是整數", err=True)
+        raise typer.Exit(2)
     if a["sandbox"] not in ("docker", "host"):
         typer.echo("沙盒只能是 docker 或 host", err=True)
         raise typer.Exit(2)
@@ -183,7 +196,7 @@ def init(yes: bool = typer.Option(False, "--yes", "-y", help="全部採用預設
 @app.command()
 def up(search: bool = typer.Option(False, "--search", help="同時啟動 SearXNG")):
     """啟動推論服務(docker compose,只綁 127.0.0.1)。"""
-    rc, out = ops.compose_up(_cfg_or_exit(), search)
+    rc, out = ops.compose_up(_cfg_or_exit(), search, ops.passthrough_runner)
     typer.echo(out)
     raise typer.Exit(0 if rc == 0 else 1)
 
@@ -191,7 +204,7 @@ def up(search: bool = typer.Option(False, "--search", help="同時啟動 SearXNG
 @app.command()
 def down():
     """停止所有 localcode 服務。"""
-    rc, out = ops.compose_down(_cfg_or_exit())
+    rc, out = ops.compose_down(_cfg_or_exit(), ops.passthrough_runner)
     typer.echo(out)
     raise typer.Exit(0 if rc == 0 else 1)
 

@@ -1,23 +1,27 @@
 # NOTES(進度)
-## 已完成
-- S1 核心:REPL、`-p`、SSE 串流/重試、agent loop、8 工具、權限、路徑沙盒、容錯、session、設定分層。
-- S2:Docker/host 沙盒、deploy/(Dockerfile、compose、gpu override、searxng)、init/up/down/doctor。
-- S3:catalog、硬體偵測、model 指令、安全下載、use 失敗回滾、/model。
-- S4:web_search/web_fetch、SSRF(IP 綁定)、外送密鑰攔截、untrusted 包裝、taint、/net、net.log。
-  另修 S1 漏洞:grep 的 glob 參數可讀 .env、且預設會搜到 id_rsa(現依結果路徑過濾,有回歸測試)。
+## 已完成(S1–S5 全部)
+- S1 核心、S2 沙盒與一鍵啟動、S3 模型管理、S4 聯網、S5 索引/codebase_search;功能清單見 README。
+- 完善:串流錯誤回報、指令輸出上限、沙盒遮蔽敏感檔且不以 root 執行、自動放行也顯示 diff、
+  context 警告、up 依模型檔選服務並即時顯示進度、init 寫入 models.dir/context_tokens。
 ## 未完成
-- S5 RAG;最後附人工驗證清單。
+- 無規格內項目。刻意不做:tree-sitter、reranker、eval、bench、keyring、CI、Windows 等。
 ## 如何執行
-- `uv sync && uv run localcode`;測試 `uv run pytest -q`;lint `uv run ruff check .`
+- `uv sync && uv run localcode`;`uv run pytest -q`;`uv run ruff check .`
 ## 預設決策
-- `always`:bash 以指令第一詞為單位,寫入以工具為單位;`-p` 預設拒絕寫入/bash/ask 聯網。
+- `always`:bash 以指令第一詞、寫入以工具為單位;`-p` 預設拒絕寫入/bash/ask 聯網。
 - 專案設定不可改 allowed_hosts/sandbox/deploy_dir/models/network(network 只能收緊為 off)。
-- finish_reason=length 只警告;Ctrl+C 回滾未完成訊息;/compact 寫 `_compact` 標記。
-- deploy 目錄:deploy_dir > <repo>/deploy > ~/.localcode/deploy;容器逾時即重建。
-- catalog 檔名/大小為近似值;search 只搜 catalog;每個 id 只留一個量化;embedding 走 llama.cpp。
-- ask 模式:新網域 y 即本 session 放行;SearXNG 首次搜尋也詢問一次。
-- tainted 時所有非使用者親打的 URL 都確認(含模型自組 URL,防外洩);搜尋只做密鑰攔截不逐次確認。
-- web_fetch 不使用 proxy;內容上限 16k 字元;回應最大 2MB。
-- 未實測:真實 build/compose、HF 下載、SearXNG、模型(僅 mock;TLS IP 綁定有本機實測)。
-## 下一步
-- S5。
+- catalog 檔名/大小為近似值;每個 id 只留一個量化;embedding 一律走 llama.cpp。
+- tainted 時非使用者親打的 URL 都要確認;web_fetch 不用 proxy。
+- 索引需 rg 或 git;embedding 端點非本機且不在 allowed_hosts 直接拒絕;模型變更以探針向量偵測。
+- 實測過(2026-12):compose config、真實 Docker 沙盒(用 python:3.12-slim)、TLS IP 綁定。
+
+## 人工驗證清單(尚未用真實服務驗證)
+1. 沙盒映像:`docker build -t localcode-sandbox deploy/sandbox`
+2. 下載與 hash:`uv run localcode model recommend`;`model pull qwen2.5-coder-7b`;`model pull nomic-embed-text-v1.5`
+3. llama.cpp:`uv run localcode init` → `model use <id>`(兩個模型)→ `up` → `doctor`(tool calling 應為 ✓)
+4. 回滾:`model use` 一個不支援 tools 的模型加 `--force`,確認自動回到前一個
+5. vLLM:backend 設 vllm,`model pull/use` → `doctor`;確認 --tool-call-parser 正確、embedding 仍可起
+6. SearXNG:`uv run localcode up --search`;REPL 請它搜尋並抓網頁;確認 healthcheck 為 healthy
+7. taint:抓網頁後要求改檔,應出現「需人工確認」;`/clear` 後解除
+8. RAG:`uv run localcode index`;問「哪裡處理 X」;換 embedding 模型後應提示 `--rebuild`
+9. 沙盒限制:REPL 跑 `cat .env`(應被擋)、`curl example.com`(應無網路)

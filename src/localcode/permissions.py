@@ -18,6 +18,7 @@ class Permissions:
         self.confirm = confirm
         self.auto_bash = auto_bash  # non-interactive only: allow bash without prompting
         self.always: set[str] = set()
+        self.show: Callable[[str], None] | None = None  # prints diffs of auto-approved writes
 
     @staticmethod
     def _key(tool: Tool, args: dict) -> str:
@@ -44,6 +45,8 @@ class Permissions:
         tainted = ctx.net.tainted
         if not tainted and (key in self.always
                             or (tool.kind == "write" and self.mode == "auto-edit")):
+            if tool.kind == "write" and self.show:
+                self.show(detail)
             return True, ""
         if self.confirm is None:
             if tainted:

@@ -32,6 +32,8 @@ uv run localcode doctor     # 檢查 Docker、服務、tool calling、ripgrep、
 - `bash` 預設在拋棄式容器內執行:專案掛到 /workspace、非 root、`--cap-drop=ALL`、`no-new-privileges`、
   `--network none`、唯讀根檔案系統、CPU/記憶體/PID 限制、timeout、輸出截斷;容器於 session 內重用。
 - `.git` 與 `.localcode` 以唯讀掛載(防容器內程式改寫 git hook),因此容器內無法 `git commit`。
+- 專案內的敏感檔(`.env`、私鑰、`.aws/` 等)在容器內以空檔遮蔽;主機使用者是 root 時容器改用 uid 1000。
+- `up` 找不到 chat 模型檔會直接報錯;沒有 embedding 模型檔則略過該服務。
 - Docker 不可用時 bash 會明確報錯,**不會**降級為 host。`sandbox.mode = "host"` 只能寫在使用者層級設定,
   啟動時需額外確認(`-p` 需 `--allow-host`),並套用危險指令黑名單。
 - `deploy/compose.yaml` 的 profiles:`llamacpp`(chat 含 `--jinja`、embedding 含 `--embeddings`)、`vllm`、`search`;
@@ -117,5 +119,7 @@ model = "embed"
 - `network.mode` 只管 web 工具;host 模式的 bash 仍可自行連網(docker 沙盒無網路)。
 - 國際化網域在提示與 allowlist 中以 punycode(`xn--`)表示。
 - 容器掛載專案目錄為可寫:容器內程式能改寫專案檔案(`.git`/`.localcode` 除外)。
-- 敏感檔檢查對 bash 只是盡力而為;專案內的 `.env` 仍會被掛進容器(容器無網路,但指令可讀)。host 模式黑名單同樣可被繞過。
+- 沙盒遮蔽只涵蓋容器啟動時已存在、依檔名判定的敏感檔;其他檔案裡寫死的密鑰遮不到。
+- 程式碼索引以固定行數切塊(無 tree-sitter);BM25 對中文查詢效果差,主要靠向量。
+- host 模式沒有容器隔離:敏感檔字串檢查與危險指令黑名單都可被 shell 技巧繞過。
 - 不支援 Windows;`/compact` 品質取決於模型。

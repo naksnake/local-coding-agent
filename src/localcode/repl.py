@@ -51,6 +51,9 @@ class RichUi(Ui):
     def warn(self, s):
         self.c.print(f"⚠ {s}", style="yellow", markup=False, highlight=False)
 
+    def diff(self, detail: str) -> None:
+        show_detail(self.c, detail)
+
     def tool_start(self, name, args):
         if self._streamed:
             self.out.write("\n")
@@ -60,20 +63,26 @@ class RichUi(Ui):
 
     def tool_result(self, name, text):
         if not self.quiet:
-            first = clean_ctrl(text).strip().splitlines()[:3]
+            first = clean_ctrl(text).strip().splitlines()
+            if name != "todo_write":
+                first = first[:3]
             self.c.print("  " + "\n  ".join(x[:160] for x in first), style="dim", markup=False,
                          highlight=False)
+
+
+def show_detail(console: Console, detail: str) -> None:
+    """Print a diff / command with control characters visible, so nothing can hide."""
+    detail = "".join(c if c in "\n\t" or c.isprintable() else repr(c)[1:-1] for c in detail)
+    if detail.lstrip().startswith(("---", "(new file")):
+        console.print(Syntax(detail, "diff", theme="ansi_dark"))
+    else:
+        console.print(detail, markup=False, highlight=False)
 
 
 def make_confirm(console: Console):
     def confirm(title: str, detail: str) -> str:
         console.print(f"\n[bold yellow]需要確認:{title}[/]")
-        # Show control characters visibly so a command / diff cannot hide part of itself.
-        detail = "".join(c if c in "\n\t" or c.isprintable() else repr(c)[1:-1] for c in detail)
-        if detail.lstrip().startswith(("---", "(new file")):
-            console.print(Syntax(detail, "diff", theme="ansi_dark"))
-        else:
-            console.print(detail, markup=False, highlight=False)
+        show_detail(console, detail)
         try:
             return input("允許? [y/n/always] ").strip().lower() or "n"
         except EOFError:
@@ -104,7 +113,10 @@ def _prompt_session() -> PromptSession:
 
 def handle_result(res: TurnResult, console: Console) -> None:
     if res.status == "error":
-        console.print(f"[red]錯誤:{res.text}[/]\n[dim]請確認 llama-server / vLLM 已啟動。[/]")
+        hint = ("context 可能已超過上限:/compact 或 /clear。" if "context" in res.text.lower()
+                else "請確認 llama-server / vLLM 已啟動(localcode doctor)。")
+        console.print(f"錯誤:{res.text}", style="red", markup=False)
+        console.print(hint, style="dim")
     elif res.status == "interrupted":
         console.print("\n[yellow]已中斷[/]")
     elif res.status in STATUS_MSG:

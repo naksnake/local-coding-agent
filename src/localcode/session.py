@@ -13,6 +13,8 @@ from .config import home_dir
 def sessions_dir() -> Path:
     d = home_dir() / "sessions"
     d.mkdir(parents=True, exist_ok=True)
+    for private in (home_dir(), d):  # transcripts contain project content
+        private.chmod(0o700)
     return d
 
 

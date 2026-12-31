@@ -59,6 +59,11 @@ class Agent:
             self.session.append(self.messages[self._saved:])
         self._saved = len(self.messages)
 
+    def _warn_context(self) -> None:
+        used = self.last_usage.get("total_tokens") or self.token_estimate()
+        if used > 0.8 * self.cfg.context_tokens:
+            self.ui.warn(f"context 約已用 {used}/{self.cfg.context_tokens} tokens,建議 /compact 或 /clear")
+
     def reset(self, session: Session | None) -> None:
         self.messages, self._saved, self.session = [], 0, session
         self.ctx.todos.clear()
@@ -97,6 +102,7 @@ class Agent:
                     self.messages.pop()  # drop the unanswered user message
                     return TurnResult("error", str(e))
                 self.last_usage = resp.usage or self.last_usage
+                self._warn_context()
                 content, calls = resp.content, resp.tool_calls
                 if not calls and self.cfg.tool_call_mode in ("auto", "text") \
                         and "<tool_call>" in content:

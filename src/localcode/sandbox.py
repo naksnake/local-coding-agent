@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import os
 import re
+import selectors
 import signal
 import subprocess
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 
 from .config import Config, SandboxCfg
+from .paths import IGNORE_DIRS, SENSITIVE_DIRS, is_sensitive
 from .tools import ToolError, truncate
 
 # runner(argv, timeout=None, cwd=None, env=None) -> (returncode, merged output); raises TimeoutError
@@ -21,23 +26,69 @@ DOCKER_HINT = ("Docker is not available. Start Docker, or (at your own risk) set
                "sandbox.mode = \"host\" in ~/.localcode/config.toml. Run `localcode doctor`.")
 
 
+MAX_CAPTURE = 128 * 1024  # head and tail are kept; the middle of a flood is dropped
+
+
+class _Capture:
+    def __init__(self):
+        self.head, self.tail, self.dropped = bytearray(), bytearray(), 0
+
+    def add(self, data: bytes) -> None:
+        room = MAX_CAPTURE - len(self.head)
+        if room > 0:
+            self.head += data[:room]
+            data = data[room:]
+        self.tail += data
+        if len(self.tail) > MAX_CAPTURE:
+            self.dropped += len(self.tail) - MAX_CAPTURE
+            del self.tail[:-MAX_CAPTURE]
+
+    def text(self) -> str:
+        gap = f"\n... [{self.dropped} bytes dropped] ...\n".encode() if self.dropped else b""
+        return bytes(self.head + gap + self.tail).decode(errors="replace")
+
+
+def _kill_group(p: subprocess.Popen) -> None:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def default_runner(argv, timeout=None, cwd=None, env=None) -> tuple[int, str]:
     try:
         p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             errors="replace", start_new_session=True)
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True)
     except FileNotFoundError:
         return 127, f"{argv[0]}: command not found"
+    deadline = time.monotonic() + timeout if timeout else float("inf")
+    cap, exited = _Capture(), None
     try:
-        out, _ = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
-        out, _ = p.communicate()
-        raise TimeoutError(out or "") from None
-    except KeyboardInterrupt:
-        os.killpg(p.pid, signal.SIGKILL)
-        raise
-    return p.returncode, out or ""
+        with selectors.DefaultSelector() as sel:
+            sel.register(p.stdout, selectors.EVENT_READ)
+            while True:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(cap.text())
+                if sel.select(0.05):
+                    data = os.read(p.stdout.fileno(), 65536)
+                    if not data:
+                        break
+                    cap.add(data)
+                if p.poll() is not None:  # a background child may still hold the pipe
+                    exited = exited or time.monotonic()
+                    if time.monotonic() - exited > 0.5:
+                        break
+        try:
+            left = None if deadline == float("inf") else max(0.0, deadline - time.monotonic())
+            p.wait(timeout=left)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError(cap.text()) from None
+    finally:
+        _kill_group(p)  # nothing outlives the command
+        p.wait()
+        p.stdout.close()
+    return p.returncode, cap.text()
 
 
 class Sandbox:
@@ -46,8 +97,38 @@ class Sandbox:
     def close(self) -> None: ...
 
 
+MAX_MASKS = 500
+
+
+def secret_masks(root: Path) -> list[str]:
+    """Mount arguments hiding sensitive files / dirs of the project from the container."""
+    args: list[str] = []
+    count = 0
+    for d, dirs, files in os.walk(root):
+        rel_dir = Path(d).relative_to(root)
+        for name in [x for x in dirs if x in SENSITIVE_DIRS and not (Path(d) / x).is_symlink()]:
+            args += ["--tmpfs", f"/workspace/{(rel_dir / name).as_posix()}:ro"]
+            count += 1
+        dirs[:] = [x for x in dirs if x not in IGNORE_DIRS and x not in SENSITIVE_DIRS]
+        for name in files:
+            rel = rel_dir / name
+            if is_sensitive(rel) and not (Path(d) / name).is_symlink():
+                buf = io.StringIO()
+                csv.writer(buf, lineterminator="").writerow(
+                    ["type=bind", "source=/dev/null", f"target=/workspace/{rel.as_posix()}",
+                     "readonly"])
+                args += ["--mount", buf.getvalue()]
+                count += 1
+        if count > MAX_MASKS:
+            raise ToolError(f"more than {MAX_MASKS} sensitive files in the project; "
+                            "refusing to start the sandbox (run from a narrower directory)")
+    return args
+
+
 def build_run_args(name: str, root: Path, sb: SandboxCfg, uid: int, gid: int) -> list[str]:
     """`docker run` argv for the long-lived, locked-down sandbox container."""
+    if uid == 0:  # never run as root in the container, even when the host user is root
+        uid = gid = 1000
     args = ["docker", "run", "-d", "--rm", "--init", "--name", name,
             "--user", f"{uid}:{gid}",
             "--cap-drop=ALL", "--security-opt", "no-new-privileges",
@@ -61,7 +142,7 @@ def build_run_args(name: str, root: Path, sb: SandboxCfg, uid: int, gid: int) ->
     for ro in (".git", ".localcode"):
         if (root / ro).exists():
             args += ["-v", f"{root / ro}:/workspace/{ro}:ro"]
-    return [*args, sb.image, "sleep", "infinity"]
+    return [*args, *secret_masks(root), sb.image, "sleep", "infinity"]
 
 
 class DockerSandbox(Sandbox):

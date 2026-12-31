@@ -74,14 +74,15 @@ class OpenAICompatClient(LLMClient):
                 if emitted or attempt == ep.max_retries:
                     break
                 self._sleep(min(2**attempt, 8))
-        raise LLMError(f"cannot reach chat server at {ep.base_url}: {last}")
+        what = "server error from" if isinstance(last, _Retry) else "cannot reach"
+        raise LLMError(f"{what} chat server at {ep.base_url}: {last}")
 
     def _stream(self, ep, payload, on_token, emitted) -> ChatResponse:
         resp = ChatResponse()
         parts: dict[int, dict] = {}
         with self._http(ep) as c, c.stream("POST", "/chat/completions", json=payload) as r:
             if r.status_code >= 500 or r.status_code == 429:
-                raise _Retry(f"HTTP {r.status_code}")
+                raise _Retry(f"HTTP {r.status_code}: {r.read().decode(errors='replace')[:500]}")
             if r.status_code >= 400:
                 raise LLMError(f"HTTP {r.status_code}: {r.read().decode(errors='replace')[:500]}")
             for line in r.iter_lines():
@@ -94,6 +95,10 @@ class OpenAICompatClient(LLMClient):
                     ev = json.loads(data)
                 except json.JSONDecodeError:
                     continue
+                if ev.get("error"):  # e.g. context overflow reported mid-stream
+                    err = ev["error"]
+                    msg = err.get("message") if isinstance(err, dict) else err
+                    raise LLMError(f"server error: {str(msg)[:500]}")
                 if ev.get("usage"):
                     resp.usage = ev["usage"]
                 for ch in ev.get("choices") or []:
@@ -109,7 +114,8 @@ class OpenAICompatClient(LLMClient):
                         p["id"] = tc.get("id") or p["id"]
                         fn = tc.get("function") or {}
                         p["name"] += fn.get("name") or ""
-                        p["args"] += fn.get("arguments") or ""
+                        args = fn.get("arguments") or ""
+                        p["args"] += args if isinstance(args, str) else json.dumps(args)
                     if ch.get("finish_reason"):
                         resp.finish_reason = ch["finish_reason"]
         resp.tool_calls = [ToolCall(p["name"], p["args"], p["id"]) for _, p in sorted(parts.items())]

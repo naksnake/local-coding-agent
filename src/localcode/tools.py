@@ -97,6 +97,8 @@ class Tool:
 
 def _read_text(p: Path) -> str:
     try:
+        if p.stat().st_size > 10_000_000:
+            raise ToolError("file larger than 10 MB; use grep")
         data = p.read_bytes()
     except OSError as e:
         raise ToolError(str(e)) from None

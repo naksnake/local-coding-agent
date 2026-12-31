@@ -70,7 +70,7 @@ class Config(BaseModel):
     temperature: float = 0.2
     max_tokens: int | None = None
     bash_timeout: int = Field(120, ge=1, le=3600)
-    context_tokens: int = 8192  # used only for /tokens display
+    context_tokens: int = 16384  # for /tokens and the context warning
     allowed_hosts: list[str] = Field(default_factory=list)  # extra non-local inference hosts
     deploy_dir: str = ""  # compose dir; default: <repo>/deploy or ~/.localcode/deploy
     sandbox: SandboxCfg = SandboxCfg()

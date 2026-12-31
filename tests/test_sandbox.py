@@ -150,8 +150,6 @@ def test_compose_cmd_and_profiles(tmp_path, cfg):
     cmd = ops.compose_cmd(d, ["llamacpp", "search"], True, "up", "-d", "--wait")
     assert cmd[:2] == ["docker", "compose"] and str(d / "compose.gpu.yaml") in cmd
     assert cmd.count("--profile") == 2 and cmd[-3:] == ["up", "-d", "--wait"]
-    assert ops.default_profiles(cfg, False) == ["llamacpp"]
-    assert ops.default_profiles(Config(backend="vllm"), True) == ["vllm", "search"]
     calls = []
     c = Config(deploy_dir=str(d))
     ops.compose_up(c, True, lambda a, t=None, **k: calls.append(a) or (0, ""))
@@ -190,7 +188,8 @@ def test_doctor_tool_calling_variants(cfg):
     assert "--tool-call-parser" in v[-1].hint
 
 
-def test_doctor_service_down_and_docker(cfg, tmp_path):
+def test_doctor_service_down_and_docker(cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "getuid", lambda: 1000)
     class Down(FakeClient):
         def chat(self, *a, **k):
             raise LLMError("refused")
