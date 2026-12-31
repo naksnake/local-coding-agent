@@ -25,9 +25,7 @@ class Session:
     @classmethod
     def new(cls, root: Path) -> Session:
         sid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
-        s = cls(sessions_dir() / f"{sid}.jsonl", root)
-        s.path.write_text(json.dumps({"_meta": {"id": sid, "root": str(root)}}) + "\n")
-        return s
+        return cls(sessions_dir() / f"{sid}.jsonl", root)  # file appears with the first message
 
     @classmethod
     def open(cls, sid: str, root: Path) -> Session | None:
@@ -52,6 +50,9 @@ class Session:
         return self.path.stem
 
     def append(self, msgs: list[dict]) -> None:
+        if not self.path.exists():
+            meta = {"_meta": {"id": self.id, "root": str(self.root)}}
+            self.path.write_text(json.dumps(meta) + "\n", encoding="utf-8")
         with self.path.open("a+", encoding="utf-8") as f:
             f.seek(0, 2)
             if f.tell() > 0:  # a crash may leave a torn last line: start on a fresh line

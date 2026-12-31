@@ -11,6 +11,16 @@ from .tools import Ctx, Tool, ToolError
 Confirm = Callable[[str, str], str]
 
 
+# `always` is remembered per program (per sub-command for these); anything that can run other
+# code, or that chains / redirects, is remembered only as the exact command line.
+_SUBCOMMAND = {"git", "npm", "pnpm", "yarn", "npx", "uv", "pip", "pip3", "cargo", "go", "make",
+               "docker", "kubectl", "poetry", "just"}
+_EXACT = {"bash", "sh", "zsh", "dash", "env", "xargs", "find", "eval", "exec", "source", ".",
+          "python", "python3", "node", "perl", "ruby", "php", "awk", "sed", "rm", "mv", "cp", "dd",
+          "sudo", "su", "nohup", "time", "timeout", "nice", "ssh", "tee", "chmod", "chown"}
+_SHELL_META = set(";&|<>`$(){}\n\r\\")
+
+
 class Permissions:
     def __init__(self, mode: str = "ask", confirm: Confirm | None = None,
                  auto_bash: bool = False):
@@ -23,10 +33,20 @@ class Permissions:
     @staticmethod
     def _key(tool: Tool, args: dict) -> str:
         if tool.name == "bash":
+            command = args.get("command", "").strip()
             try:
-                first = shlex.split(args.get("command", ""))[0]
+                words = shlex.split(command)
+                first = words[0]
             except (ValueError, IndexError):
                 return "bash:<unparsed>"
+            if _SHELL_META & set(command) or "=" in first or "/" in first or first in _EXACT:
+                return f"bash={command}"
+            if first in _SUBCOMMAND:
+                depth = 3 if words[1:2] and words[1] in ("run", "exec", "x") else 2
+                key = words[:depth]
+                if len(key) < depth or any(w.startswith("-") or w in _EXACT for w in key[1:]):
+                    return f"bash={command}"
+                return f"bash:{' '.join(key)}"
             return f"bash:{first}"
         return tool.name
 

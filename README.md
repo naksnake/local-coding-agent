@@ -91,6 +91,10 @@ REPL:`/index`(背景執行)、`/index status`、`/index rebuild`。模型透過 
 
 ## 權限
 - 唯讀工具自動允許;`write_file` / `edit_file` / `bash` 詢問 `[y/n/always]`(寫入前顯示 diff)。
+- `always` 只涵蓋同一個簡單指令(如 `pytest`、`git status`);含 `;`、`&&`、`|`、重導向的指令,以及
+  `python`、`rm`、`find` 等可執行任意動作的程式,只記住完全相同的那一行。
+- `.git` 與 `.localcode` 不可由工具寫入(避免植入 git hook);非 UTF-8 檔案拒絕編輯以免損毀。
+- 專案設定只能收緊權限模式(例如改成 `plan`),不能自行開啟 `auto-edit`。
 - 模式:`ask`(預設)、`auto-edit`(自動允許檔案寫入,bash 仍詢問)、`plan`(禁止寫入與 bash)。
 - `-p` 非互動模式無法詢問:預設拒絕寫入/bash;用 `--mode auto-edit` 允許寫檔、`--allow-bash` 允許 bash。
 - 所有路徑限制在專案根目錄(擋 `..`、絕對路徑、symlink 逃逸);`.env`、私鑰、`~/.ssh` 預設禁止。
@@ -114,6 +118,8 @@ model = "embed"
 專案根目錄的 `LOCALCODE.md` 會加入 system prompt。
 
 ## 已知限制
+- macOS 的 Docker 無法使用 Metal:compose 內的 llama.cpp 只跑 CPU。建議在主機直接執行 `llama-server`。
+- context 快滿時,送出的舊工具輸出會自動省略(session 檔仍保留完整內容);模型需要時會重新讀取。
 - `web_fetch` 不走 HTTP(S) proxy(需直連才能驗證目標 IP);只能在需 proxy 的網路關閉聯網。
 - prompt injection 無法完全防止:模型仍可能被網頁誤導,請細看確認提示;搜尋查詢會送到外部搜尋引擎。
 - `network.mode` 只管 web 工具;host 模式的 bash 仍可自行連網(docker 沙盒無網路)。

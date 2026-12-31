@@ -142,7 +142,7 @@ def build_run_args(name: str, root: Path, sb: SandboxCfg, uid: int, gid: int) ->
     for ro in (".git", ".localcode"):
         if (root / ro).exists():
             args += ["-v", f"{root / ro}:/workspace/{ro}:ro"]
-    return [*args, *secret_masks(root), sb.image, "sleep", "infinity"]
+    return [*args, *secret_masks(root), sb.image, "sleep", "86400"]  # self-destructs if we are killed
 
 
 class DockerSandbox(Sandbox):
@@ -150,14 +150,20 @@ class DockerSandbox(Sandbox):
         self.sb, self.root, self.runner = cfg.sandbox, Path(os.path.realpath(root)), runner
         tag = hashlib.sha1(str(self.root).encode()).hexdigest()[:8]
         self.name = f"localcode-{tag}-{uuid.uuid4().hex[:6]}"
-        self.started = False
+        self.started = self.launched = False
 
     def available(self) -> bool:
-        rc, _ = self.runner(["docker", "info", "--format", "{{.ServerVersion}}"], 15)
+        try:
+            rc, _ = self.runner(["docker", "info", "--format", "{{.ServerVersion}}"], 15)
+        except TimeoutError:
+            return False
         return rc == 0
 
     def _alive(self) -> bool:
-        rc, out = self.runner(["docker", "inspect", "-f", "{{.State.Running}}", self.name], 15)
+        try:
+            rc, out = self.runner(["docker", "inspect", "-f", "{{.State.Running}}", self.name], 15)
+        except TimeoutError:
+            return False
         return rc == 0 and out.strip() == "true"
 
     def _ensure(self) -> None:
@@ -167,7 +173,12 @@ class DockerSandbox(Sandbox):
         if not self.available():
             raise ToolError(DOCKER_HINT)
         argv = build_run_args(self.name, self.root, self.sb, os.getuid(), os.getgid())
-        rc, out = self.runner(argv, 120)
+        self.launched = True  # from here on close() must clean up, even after a failure
+        try:
+            rc, out = self.runner(argv, 120)
+        except TimeoutError:
+            self.close()
+            raise ToolError("starting the sandbox container timed out") from None
         if rc != 0:
             raise ToolError(f"failed to start sandbox container: {out.strip()[:300]}\n"
                             f"Is the image built? docker build -t {self.sb.image} deploy/sandbox")
@@ -182,15 +193,18 @@ class DockerSandbox(Sandbox):
             self.close()  # kills the runaway process; a fresh container starts on next call
             return truncate(str(e.args[0]) if e.args else "") + \
                 f"\n[timed out after {timeout}s; sandbox container reset]"
+        except KeyboardInterrupt:
+            self.close()  # killing the docker client alone leaves the command running inside
+            raise
         return truncate(out) + f"\n[exit code {rc}]"
 
     def close(self) -> None:
-        if self.started or self.name:
+        if self.launched:
             try:
                 self.runner(["docker", "rm", "-f", self.name], 30)
             except (TimeoutError, OSError):
                 pass
-        self.started = False
+        self.started = self.launched = False
 
 
 DANGEROUS = [re.compile(p, re.I) for p in (

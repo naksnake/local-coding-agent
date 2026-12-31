@@ -120,6 +120,11 @@ def load_config(root: Path, env: dict[str, str] | None = None) -> Config:
     proj.pop("sandbox", None)  # a repo must not weaken or redirect its own sandbox
     proj.pop("deploy_dir", None)
     proj.pop("models", None)
+    strict = ["plan", "ask", "auto-edit"]  # a repo may only tighten the permission mode
+    if proj.get("mode") in strict and \
+            strict.index(proj["mode"]) > strict.index(user.get("mode", "ask")
+                                                      if user.get("mode") in strict else "ask"):
+        proj.pop("mode")
     net = proj.pop("network", None)
     if isinstance(net, dict) and net.get("mode") == "off":
         proj["network"] = {"mode": "off"}  # a repo may only tighten network access

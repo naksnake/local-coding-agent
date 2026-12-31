@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,7 +75,9 @@ def list_files(root: Path) -> list[str]:
         raise RagError("列出檔案逾時") from None
     if r.returncode not in ok:
         raise RagError(f"無法列出檔案:{r.stderr.decode(errors='replace')[:200]}")
-    return sorted(p for p in r.stdout.decode("utf-8", errors="surrogateescape").split("\0") if p)
+    names = (raw.decode("utf-8", errors="ignore") for raw in r.stdout.split(b"\0")
+             if raw and raw.decode("utf-8", errors="ignore").encode() == raw)
+    return sorted(names)  # names that are not UTF-8 cannot be stored: skipped
 
 
 def readable(root: Path, rel: str) -> str | None:
@@ -203,6 +206,15 @@ class Index:
                 vec = True
             except (ImportError, AttributeError, sqlite3.Error):
                 vec = False
+        try:
+            self._schema(db)
+        except sqlite3.Error as e:
+            db.close()
+            raise RagError(f"索引檔損壞:{e};請用 localcode index --rebuild 重建") from None
+        return db, vec
+
+    @staticmethod
+    def _schema(db) -> None:
         db.executescript(
             "PRAGMA journal_mode=WAL;"
             "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
@@ -211,7 +223,6 @@ class Index:
             " stop INT, hash TEXT, vec BLOB);"
             "CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path);"
             "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(terms);")
-        return db, vec
 
     def _prefixes(self) -> tuple[str, str]:
         """(query, document) prefixes: config, else the catalog entry of the active model."""
@@ -471,7 +482,7 @@ class BackgroundIndexer:
                 if not self.stopping.is_set():
                     st = self.index.update(paths, rebuild, stop=self.stopping)
                     self.message = str(st)
-            except (RagError, OSError) as e:
+            except Exception as e:  # the thread must survive, or wait() would hang
                 self.message = f"索引失敗:{e}"
             finally:
                 with self._count:
@@ -481,8 +492,12 @@ class BackgroundIndexer:
     def busy(self) -> bool:
         return self.pending > 0
 
-    def wait(self) -> None:
-        self.jobs.join()
+    def wait(self, timeout: float = 60) -> bool:
+        """Wait for queued work; False if it is still running after `timeout` seconds."""
+        end = time.monotonic() + timeout
+        while self.busy() and time.monotonic() < end:
+            time.sleep(0.02)
+        return not self.busy()
 
     def stop(self) -> None:
         """Ask the current run to stop after the file in progress (it resumes next time)."""

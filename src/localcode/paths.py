@@ -12,10 +12,13 @@ class PathError(Exception):
     pass
 
 
-SENSITIVE_NAMES = {".env", ".netrc", ".pgpass", ".npmrc", ".pypirc", "credentials"}
-SENSITIVE_GLOBS = [".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.kdbx", "id_rsa*",
+SENSITIVE_NAMES = {".env", ".envrc", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd",
+                   ".git-credentials", "credentials", "credentials.json"}
+SENSITIVE_GLOBS = [".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.kdbx", "*.jks", "*.keystore", "id_rsa*",
                    "id_dsa*", "id_ecdsa*", "id_ed25519*"]
-SENSITIVE_DIRS = {".ssh", ".gnupg", ".aws"}
+SENSITIVE_DIRS = {".ssh", ".gnupg", ".aws", ".kube"}
+# Writing here could run code on the host (git hooks / config) or change localcode's own settings.
+WRITE_PROTECTED_DIRS = {".git", ".localcode"}
 SAFE_SUFFIXES = (".example", ".sample", ".template", ".pub")
 IGNORE_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
                ".pytest_cache", ".ruff_cache", ".localcode"}
@@ -32,13 +35,13 @@ SENSITIVE_CMD_RE = re.compile(
 
 
 def is_sensitive(path: Path | str) -> bool:
-    p = Path(path)
+    p = Path(str(path).lower())  # macOS file systems are case-insensitive
     if any(part in SENSITIVE_DIRS for part in p.parts):
         return True
     name = p.name
     if name.endswith(SAFE_SUFFIXES):
         return False
-    return name in SENSITIVE_NAMES or any(fnmatch.fnmatch(name, g) for g in SENSITIVE_GLOBS)
+    return name in SENSITIVE_NAMES or any(fnmatch.fnmatchcase(name, g) for g in SENSITIVE_GLOBS)
 
 
 def resolve_in_root(root: Path, raw: str, *, allow_sensitive: bool = False) -> Path:

@@ -33,7 +33,7 @@ class NetError(Exception):
 
 # ---- text hygiene ------------------------------------------------------------------
 _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
-_FORGED_TAG = re.compile(rf"<\s*/?\s*(?:{UNTRUSTED_TAG}|tool_call|tool_response)\b[^>]*>?", re.I)
+_FORGED_TAG = re.compile(rf"<[\s/]*(?:{UNTRUSTED_TAG}|tool_call|tool_response)\b[^>]*>?", re.I)
 
 
 def clean_ctrl(s: str) -> str:

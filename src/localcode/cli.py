@@ -137,7 +137,8 @@ def main(
         cctx.indexer.stop()
         raise typer.Exit(code)
     res = agent.run_turn(prompt)
-    cctx.indexer.wait()  # finish refreshing files this run wrote
+    if not cctx.indexer.wait():  # refresh files this run wrote; the rest resumes next time
+        cctx.indexer.stop()
     sys.stdout.write("\n")
     handle_result(res, out_console)
     raise typer.Exit(EXIT.get(res.status, 1))

@@ -13,7 +13,14 @@ from pathlib import Path
 
 from .config import Config
 from .net import NetState
-from .paths import IGNORE_DIRS, SENSITIVE_CMD_RE, PathError, is_sensitive, resolve_in_root
+from .paths import (
+    IGNORE_DIRS,
+    SENSITIVE_CMD_RE,
+    WRITE_PROTECTED_DIRS,
+    PathError,
+    is_sensitive,
+    resolve_in_root,
+)
 
 MAX_READ_LINES = 2000
 MAX_OUT = 20_000
@@ -51,6 +58,13 @@ class Ctx:
             raise ToolError(str(e)) from None
         if must_exist and not p.exists():
             raise ToolError(f"not found: {raw}")
+        return p
+
+    def writable(self, raw: str, *, must_exist: bool = False) -> Path:
+        p = self.path(raw, must_exist=must_exist)
+        rel = p.relative_to(os.path.realpath(self.root))
+        if any(part.lower() in WRITE_PROTECTED_DIRS for part in rel.parts):
+            raise ToolError(f"writing inside .git / .localcode is not allowed: {raw}")
         return p
 
 
@@ -95,7 +109,7 @@ class Tool:
         return f"{self.name} {json.dumps(args, ensure_ascii=False)[:500]}"
 
 
-def _read_text(p: Path) -> str:
+def _read_text(p: Path, strict: bool = False) -> str:
     try:
         if p.stat().st_size > 10_000_000:
             raise ToolError("file larger than 10 MB; use grep")
@@ -104,7 +118,10 @@ def _read_text(p: Path) -> str:
         raise ToolError(str(e)) from None
     if b"\x00" in data[:8192]:
         raise ToolError("binary file")
-    return data.decode("utf-8", errors="replace")
+    try:
+        return data.decode("utf-8", errors="strict" if strict else "replace")
+    except UnicodeDecodeError:
+        raise ToolError("file is not UTF-8; editing it would corrupt it") from None
 
 
 class ReadFile(Tool):
@@ -138,7 +155,7 @@ class WriteFile(Tool):
     required = ["path", "content"]
 
     def preview(self, a, ctx):
-        p = ctx.path(a["path"])
+        p = ctx.writable(a["path"])
         if p.is_dir():
             raise ToolError("path is a directory")
         old = _read_text(p) if p.exists() else ""
@@ -146,7 +163,7 @@ class WriteFile(Tool):
         return head + unified(old, a["content"], a["path"])
 
     def run(self, a, ctx):
-        p = ctx.path(a["path"])
+        p = ctx.writable(a["path"])
         if p.is_dir():
             raise ToolError("path is a directory")
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -170,10 +187,12 @@ class EditFile(Tool):
     required = ["path", "old_string", "new_string"]
 
     def _apply(self, a, ctx) -> tuple[Path, str, str]:
-        p = ctx.path(a["path"], must_exist=True)
+        p = ctx.writable(a["path"], must_exist=True)
         if not p.is_file():
             raise ToolError("not a file")
-        old, o, n = _read_text(p), a["old_string"], a["new_string"]
+        old, o, n = _read_text(p, strict=True), a["old_string"], a["new_string"]
+        if "\r\n" in old and "\r" not in o and o not in old:  # models write plain \n
+            o, n = o.replace("\n", "\r\n"), n.replace("\r\n", "\n").replace("\n", "\r\n")
         if not o:
             raise ToolError("old_string is empty; use write_file to create files")
         if o == n:
@@ -262,7 +281,7 @@ class Grep(Tool):
         except re.error as e:
             raise ToolError(f"invalid regex: {e}") from None
         if shutil.which("rg"):
-            cmd = ["rg", "--line-number", "--no-heading", "--with-filename", "--null", "--color",
+            cmd = ["rg", "--no-config", "--line-number", "--no-heading", "--with-filename", "--null", "--color",
                    "never", "--max-columns", "300"]
             if a.get("ignore_case"):
                 cmd.append("-i")
@@ -340,7 +359,7 @@ class Bash(Tool):
 
     def run(self, a, ctx):
         self._check(a["command"], ctx)
-        timeout = min(a.get("timeout") or ctx.cfg.bash_timeout, 3600)
+        timeout = max(1, min(a.get("timeout") or ctx.cfg.bash_timeout, 3600))
         return ctx.get_sandbox().run(a["command"], timeout)
 
 

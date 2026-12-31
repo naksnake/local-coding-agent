@@ -8,9 +8,10 @@
 ## 如何執行
 - `uv sync && uv run localcode`;`uv run pytest -q`;`uv run ruff check .`
 ## 預設決策
-- `always`:bash 以指令第一詞、寫入以工具為單位;`-p` 預設拒絕寫入/bash/ask 聯網。
-- 專案設定不可改 allowed_hosts/sandbox/deploy_dir/models/network(network 只能收緊為 off)。
-- catalog 檔名/大小為近似值;每個 id 只留一個量化;embedding 一律走 llama.cpp。
+- `always`:bash 限同一簡單指令(複合指令/直譯器只記整行)、寫入以工具為單位;`-p` 預設拒絕寫入/bash/ask 聯網。
+- 專案設定不可改 allowed_hosts/sandbox/deploy_dir/models/network(network 只能設 off、mode 只能收緊)。
+- context 超過 75% 時省略送出的舊工具輸出;session 檔於第一則訊息才建立。
+- catalog 檔名未能核實(開發環境連不到 HF);pull 會先查 HF 清單並自動對應實際檔名與 SHA256;每個 id 只留一個量化;embedding 一律走 llama.cpp。
 - tainted 時非使用者親打的 URL 都要確認;web_fetch 不用 proxy。
 - 索引需 rg 或 git;embedding 端點非本機且不在 allowed_hosts 直接拒絕;模型變更以探針向量偵測。
 - 實測過(2026-12):compose config、真實 Docker 沙盒(用 python:3.12-slim)、TLS IP 綁定。

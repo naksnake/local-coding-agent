@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+import httpx
 
 from . import ops
 from .catalog import Entry, load_catalog
@@ -108,6 +111,14 @@ def search(catalog: dict[str, Entry], query: str) -> list[Entry]:
             or any(q in t for t in e.tags) or q == e.role]
 
 
+def check_id(model_id: str) -> str | None:
+    try:
+        safe_relpath(model_id)
+    except DownloadError as e:
+        return str(e)
+    return None
+
+
 # ---- manager ---------------------------------------------------------------------
 class ModelManager:
     def __init__(self, cfg: Config, runner: Runner = default_runner,
@@ -154,6 +165,8 @@ class ModelManager:
                 repo, fmt, size = e.hf_repo, "gguf", e.quants[q].size_gb * GB
                 for f, _ in files:
                     self._format_ok(f, backend, allow_unsafe)
+                    safe_relpath(f)
+                files, size = self._resolve_gguf(dl, repo, q, files, size)
             else:
                 q, repo, fmt = "safetensors", e.vllm_repo, "safetensors"
                 if not repo:
@@ -161,8 +174,9 @@ class ModelManager:
                 files, size = self._list_vllm_files(dl, repo, allow_unsafe)
             for f, _ in files:
                 safe_relpath(f)
-            self._check_disk(size)
             target = self.dir / f"{e.id}-{q}" if backend == "llama.cpp" else self.dir / e.id
+            have = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
+            self._check_disk(max(0, size - have))
             for i, (f, sha) in enumerate(files, 1):
                 self.say(f"[{i}/{len(files)}] {f}")
                 weight = f.lower().endswith((".gguf", ".safetensors", *(".bin", ".pt", ".pth", ".pkl")))
@@ -170,6 +184,8 @@ class ModelManager:
                                  need_hash=weight, label=f)
         except DownloadError as ex:
             raise ModelError(str(ex)) from None
+        except httpx.HTTPError as ex:
+            raise ModelError(f"network error: {type(ex).__name__}: {ex}") from None
         finally:
             dl.close()
         main = files[0][0] if fmt == "gguf" else ""
@@ -183,7 +199,35 @@ class ModelManager:
         self._save(self.reg_path, reg)
         if old and old["dir"] != rec["dir"] and not old.get("imported"):
             shutil.rmtree(self.dir / old["dir"], ignore_errors=True)
+            if e.id in self.state().values():
+                self.say(f"⚠ 使用中模型的量化已更換,請執行 localcode model use {e.id}")
         return rec
+
+    def _resolve_gguf(self, dl: Downloader, repo: str, quant: str, files, size):
+        """Check catalog file names against the hub's real listing. If they are wrong, pick the
+        files of that quant (single file, or one complete shard set). Also yields sizes / hashes."""
+        try:
+            data = dl.get_json(f"{dl.policy.endpoint}/api/models/{repo}?blobs=true")
+            listing = {s["rfilename"]: s for s in data["siblings"]}
+        except (DownloadError, httpx.HTTPError, ValueError, KeyError, TypeError):
+            return files, size  # e.g. a mirror without the API: trust the catalog
+        wanted = dict(files)
+        if not all(f in listing for f in wanted):
+            ggufs = sorted(n for n in listing if n.lower().endswith(".gguf") and not check_id(n))
+            tag = re.compile(rf"(?:^|[-._/]){re.escape(quant)}(?=[-._/])", re.I)
+            groups: dict[str, list[str]] = {}
+            for n in filter(tag.search, ggufs):
+                groups.setdefault(re.sub(r"-\d{5}-of-(\d{5})\.gguf$", r"-of-\1", n), []).append(n)
+            whole = [g for key, g in groups.items()
+                     if not (m := re.search(r"-of-(\d{5})$", key)) or len(g) == int(m.group(1))]
+            if not whole:
+                raise ModelError(f"{repo} has no {quant} GGUF; available: "
+                                 f"{', '.join(ggufs[:20]) or '(none)'}")
+            chosen = min(whole, key=len)
+            self.say(f"catalog 檔名與 {repo} 不符,改用:{', '.join(chosen)}")
+            wanted = dict.fromkeys(chosen)
+        out = [(f, sha or (listing[f].get("lfs") or {}).get("sha256")) for f, sha in wanted.items()]
+        return out, sum(listing[f].get("size") or 0 for f in wanted) or size
 
     def _format_ok(self, name: str, backend: str, allow_unsafe: bool) -> None:
         r = check_format(name, backend, allow_unsafe)
@@ -241,6 +285,8 @@ class ModelManager:
 
     def import_model(self, path: Path, model_id: str, role: str = "chat", pooling: str = "mean",
                      tool_calling: bool = True, parser: str = "", allow_unsafe: bool = False) -> dict:
+        if "/" in model_id or check_id(model_id):
+            raise ModelError(f"invalid model id: {model_id!r}")
         path = path.expanduser().resolve()
         backend = self.cfg.backend
         if not path.exists():
@@ -311,7 +357,13 @@ class ModelManager:
         ops.write_private(env_path, "# written by `localcode model use`\n"
                           + "".join(f"{k}={v}\n" for k, v in merged.items()))
         self.say(f"重啟服務 {service} …")
-        err = self._restart_and_check(service, profile, role, gpu)
+        try:
+            err = self._restart_and_check(service, profile, role, gpu)
+        except TimeoutError:
+            err = "服務啟動逾時"
+        except BaseException:  # Ctrl+C included: never leave a half-switched configuration
+            self._rollback(env_path, prev_text, service, profile, gpu)
+            raise
         if err:
             self.say(f"✗ {err}")
             self._rollback(env_path, prev_text, service, profile, gpu)
@@ -366,7 +418,10 @@ class ModelManager:
             env_path.unlink(missing_ok=True)
         else:
             ops.write_private(env_path, prev_text)
-        rc, _ = self._compose(profile, gpu, "up", "-d", "--force-recreate", "--wait", service)
+        try:
+            rc, _ = self._compose(profile, gpu, "up", "-d", "--force-recreate", "--wait", service)
+        except TimeoutError:
+            rc = 1
         self.say("已回滾並重啟前一個模型" if rc == 0 else "⚠ 回滾後服務仍未就緒,請執行 localcode doctor")
 
 

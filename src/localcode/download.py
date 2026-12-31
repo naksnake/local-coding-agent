@@ -131,7 +131,8 @@ class Downloader:
 
     def open(self, method: str, url: str, headers: dict | None = None):
         """Send a request, following redirects manually and re-validating every hop."""
-        headers = dict(headers or {})
+        # identity: a compressed body would not match Content-Length, Range or the hash
+        headers = {"Accept-Encoding": "identity"} | (headers or {})
         meta: dict[str, str] = {}
         for _ in range(MAX_REDIRECTS + 1):
             host = self.policy.check_url(url)
@@ -163,6 +164,10 @@ class Downloader:
         label = label or dest.name
         expected_sha = (expected_sha or "").lower() or None
         if dest.exists():
+            if need_hash and not expected_sha:  # ask the hub, so a re-run keeps verified files
+                resp, meta = self.open("HEAD", url)
+                resp.close()
+                expected_sha = _sha_from_etag(meta.get("etag"))
             if expected_sha and _sha256_file(dest) == expected_sha:
                 return dest
             if not expected_sha and not need_hash:
