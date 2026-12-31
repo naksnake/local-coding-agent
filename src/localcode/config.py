@@ -34,6 +34,13 @@ class SandboxCfg(BaseModel):
     pids: int = Field(256, ge=16, le=8192)
 
 
+class ModelsCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dir: str = ""  # default ~/.localcode/models
+    hf_endpoint: str = "https://huggingface.co"
+    extra_hosts: list[str] = Field(default_factory=list)  # mirror CDN hosts (user config only)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     backend: Literal["llama.cpp", "vllm"] = "llama.cpp"
@@ -48,6 +55,7 @@ class Config(BaseModel):
     allowed_hosts: list[str] = Field(default_factory=list)  # extra non-local inference hosts
     deploy_dir: str = ""  # compose dir; default: <repo>/deploy or ~/.localcode/deploy
     sandbox: SandboxCfg = SandboxCfg()
+    models: ModelsCfg = ModelsCfg()
     chat: Endpoint = Endpoint(base_url="http://127.0.0.1:8080/v1")
     embedding: Endpoint = Endpoint(base_url="http://127.0.0.1:8081/v1", model="embed")
 
@@ -88,6 +96,7 @@ def load_config(root: Path, env: dict[str, str] | None = None) -> Config:
     proj.pop("allowed_hosts", None)
     proj.pop("sandbox", None)  # a repo must not weaken or redirect its own sandbox
     proj.pop("deploy_dir", None)
+    proj.pop("models", None)
     data = _merge(user, proj)
     for var, path in ENV_MAP.items():
         if var in env and env[var] != "":

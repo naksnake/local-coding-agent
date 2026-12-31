@@ -38,8 +38,9 @@ def compose_cmd(deploy: Path, profiles: list[str] | tuple[str, ...], gpu: bool,
     cmd = ["docker", "compose", "-f", str(deploy / "compose.yaml")]
     if gpu:
         cmd += ["-f", str(deploy / "compose.gpu.yaml")]
-    if (deploy / ".env").is_file():
-        cmd += ["--env-file", str(deploy / ".env")]
+    for name in (".env", ".env.models"):  # later file overrides: written by `model use`
+        if (deploy / name).is_file():
+            cmd += ["--env-file", str(deploy / name)]
     for p in profiles:
         cmd += ["--profile", p]
     return [*cmd, *args]

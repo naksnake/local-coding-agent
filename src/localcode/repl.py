@@ -20,6 +20,7 @@ HELP = """\
 /mode [m]      顯示或切換模式 (ask | auto-edit | plan)
 /tokens        顯示目前 context 估計用量
 /compact       用模型摘要壓縮對話
+/model [id]    顯示或切換模型(同 `localcode model use`)
 /exit          離開
 輸入:Enter 送出;行尾加 \\ 或按 Alt+Enter 換行;Ctrl+C 中斷。"""
 
@@ -136,6 +137,18 @@ def run_repl(agent: Agent, cfg: Config, console: Console,
                 used = agent.last_usage.get("prompt_tokens")
                 console.print(f"估計 {est} tokens / {cfg.context_tokens}"
                               + (f"(伺服器回報 prompt_tokens={used})" if used else ""))
+            elif cmd == "/model":
+                from .hw import detect
+                from .models import ModelError, ModelManager
+                mgr = ModelManager(cfg, say=lambda t: console.print(t, markup=False))
+                try:
+                    if arg.strip():
+                        console.print(mgr.use(arg.strip(), hw=detect(mgr.dir)), markup=False)
+                    else:
+                        console.print(f"使用中:{mgr.state() or '(未設定)'};已安裝:"
+                                      f"{', '.join(mgr.registry()) or '(無)'}", markup=False)
+                except ModelError as e:
+                    console.print(f"[red]{e}[/]")
             elif cmd == "/compact":
                 try:
                     console.print(agent.compact())

@@ -17,7 +17,10 @@ from rich.console import Console
 from . import ops
 from .agent import Agent
 from .config import Config, home_dir, is_local_endpoint, load_config
+from .hw import HW, detect
 from .llm import OpenAICompatClient
+from .models import LABEL, ModelError, ModelManager, recommend
+from .models import search as catalog_search
 from .permissions import Permissions
 from .repl import RichUi, handle_result, make_confirm, run_repl
 from .sandbox import make_sandbox
@@ -159,6 +162,9 @@ def init(yes: bool = typer.Option(False, "--yes", "-y", help="全部採用預設
     ops.write_private(cfgp, ops.render_config(a))
     typer.echo(f"已寫入 {cfgp} 與 {envp}。下一步:docker build -t localcode-sandbox "
                f"{d / 'sandbox'};localcode up;localcode doctor")
+    if not yes and typer.confirm("現在要挑選、下載並切換模型嗎?(與 `localcode model` 同一流程)",
+                                 default=False):
+        model_wizard(_cfg_or_exit())
 
 
 @app.command()
@@ -184,3 +190,134 @@ def doctor():
     checks = ops.run_doctor(cfg, OpenAICompatClient(cfg))
     typer.echo(ops.format_checks(checks))
     raise typer.Exit(1 if any(c.status == "fail" for c in checks) else 0)
+
+
+# ---- model management ----------------------------------------------------------
+model_app = typer.Typer(help="模型管理:recommend / search / pull / list / use / rm / import")
+app.add_typer(model_app, name="model")
+
+
+def _mgr() -> ModelManager:
+    from rich.progress import BarColumn, DownloadColumn, Progress, TransferSpeedColumn
+
+    prog = Progress("[progress.description]{task.description}", BarColumn(), DownloadColumn(),
+                    TransferSpeedColumn(), transient=True)
+    tasks: dict[str, int] = {}
+
+    def on_progress(label: str, done: int, total: int) -> None:
+        if label not in tasks:
+            tasks[label] = prog.add_task(label[:40], total=total or None)
+            prog.start()
+        prog.update(tasks[label], completed=done, total=total or None)
+
+    return ModelManager(_cfg_or_exit(), say=typer.echo, on_progress=on_progress)
+
+
+def _hw(mgr: ModelManager) -> HW:
+    hw = detect(mgr.dir)
+    for attr, label in (("ram_gb", "RAM (GB)"), ("disk_gb", "可用磁碟 (GB)")):
+        if attr in hw.missing:
+            setattr(hw, attr, float(typer.prompt(f"無法偵測 {label},請手動輸入", default="16")))
+    if hw.kind == "cpu" and hw.vram_gb <= 0 and "LOCALCODE_VRAM_GB" not in __import__("os").environ:
+        typer.echo("(未偵測到 GPU;可用環境變數 LOCALCODE_VRAM_GB 覆寫)")
+    return hw
+
+
+def _print_recs(recs) -> None:
+    for r in recs:
+        mark = {"ok": "✓", "tight": "~", "no": "✗"}[r.verdict]
+        typer.echo(f"{mark} [{r.entry.role}] {r.entry.id} ({r.quant}) — {LABEL[r.verdict]}:{r.reason}")
+
+
+@model_app.command("recommend")
+def model_recommend(ctx: int = typer.Option(0, "--ctx", help="context 長度(預設用模型建議值)")):
+    """依硬體估算(模型檔 + KV cache + overhead)標示放得下 / 勉強 / 放不下。"""
+    m = _mgr()
+    hw = _hw(m)
+    typer.echo(f"硬體:{hw.kind} {hw.name} VRAM={hw.vram_gb:.0f}GB RAM={hw.ram_gb:.0f}GB "
+               f"磁碟={hw.disk_gb:.0f}GB")
+    _print_recs(recommend(hw, m.catalog, m.cfg.backend, ctx or None))
+
+
+@model_app.command("search")
+def model_search(query: str):
+    """搜尋 catalog。"""
+    for e in catalog_search(_mgr().catalog, query):
+        typer.echo(f"{e.id}  [{e.role}]  {e.title}  repo={e.hf_repo}  quants={','.join(e.quants)}")
+
+
+@model_app.command("pull")
+def model_pull(model_id: str, quant: str = typer.Option(None, "--quant"),
+               allow_unsafe_format: bool = typer.Option(False, "--allow-unsafe-format",
+                                                        help="允許 vLLM 下載 .bin/.pt/.pkl(有風險)")):
+    """下載模型(斷點續傳、SHA256 驗證、網域白名單)。"""
+    try:
+        rec = _mgr().pull(model_id, quant, allow_unsafe_format)
+    except ModelError as e:
+        typer.echo(f"錯誤:{e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"完成:{rec['id']} → {rec['dir']}")
+
+
+@model_app.command("list")
+def model_list():
+    """列出已安裝模型與目前使用中的模型。"""
+    m = _mgr()
+    used = set(m.state().values())
+    for i, r in m.registry().items():
+        typer.echo(f"{'*' if i in used else ' '} {i}  [{r['role']}] {r['format']} {r['quant']}")
+
+
+@model_app.command("use")
+def model_use(model_id: str, ctx: int = typer.Option(0, "--ctx"),
+              force: bool = typer.Option(False, "--force")):
+    """切換模型:相容性檢查 → 重啟對應服務 → healthcheck + tool calling 測試 → 失敗自動回滾。"""
+    m = _mgr()
+    try:
+        typer.echo(m.use(model_id, ctx or None, force, None if force else _hw(m)))
+    except ModelError as e:
+        typer.echo(f"錯誤:{e}", err=True)
+        raise typer.Exit(1) from None
+
+
+@model_app.command("rm")
+def model_rm(model_id: str, force: bool = typer.Option(False, "--force")):
+    """刪除已安裝模型。"""
+    try:
+        _mgr().rm(model_id, force)
+    except ModelError as e:
+        typer.echo(f"錯誤:{e}", err=True)
+        raise typer.Exit(1) from None
+
+
+@model_app.command("import")
+def model_import(path: Path, model_id: str = typer.Option(..., "--id"),
+                 role: str = typer.Option("chat", "--role"), pooling: str = typer.Option("mean"),
+                 parser: str = typer.Option("", "--parser", help="vLLM tool-call parser"),
+                 no_tools: bool = typer.Option(False, "--no-tool-calling"),
+                 allow_unsafe_format: bool = typer.Option(False, "--allow-unsafe-format")):
+    """匯入本機模型檔(.gguf,或 vLLM 的 safetensors 目錄)。"""
+    try:
+        _mgr().import_model(path, model_id, role, pooling, not no_tools, parser,
+                            allow_unsafe_format)
+    except (ModelError, OSError) as e:
+        typer.echo(f"錯誤:{e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"已匯入 {model_id}")
+
+
+def model_wizard(cfg: Config) -> None:
+    """Shared by `init`: recommend -> pull (if missing) -> use. Same flow as `localcode model`."""
+    m = ModelManager(cfg, say=typer.echo)
+    hw = _hw(m)
+    _print_recs([r for r in recommend(hw, m.catalog, cfg.backend) if r.verdict != "no"])
+    for role in ("chat", "embedding"):
+        mid = typer.prompt(f"{role} 模型 id(留空略過)", default="", show_default=False)
+        if not mid:
+            continue
+        try:
+            if mid not in m.registry():
+                m.pull(mid)
+            typer.echo(m.use(mid, hw=hw))
+        except ModelError as e:
+            typer.echo(f"錯誤:{e}", err=True)

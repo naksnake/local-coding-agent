@@ -46,6 +46,7 @@ services:
     ports:
       - "127.0.0.1:${CHAT_PORT:-8080}:8080"
     volumes:
+      - ${MODELS_DIR:-./models}:/models:ro
       - ${HF_CACHE_DIR:-./hf-cache}:/root/.cache/huggingface
     ipc: host
     deploy:

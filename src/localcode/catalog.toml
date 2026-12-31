@@ -1,0 +1,96 @@
+# Model catalog (sizes are approximate). Override/extend with ~/.localcode/catalog.toml
+# (entries with the same id replace built-in ones).
+# quants.<name>: files = GGUF files (several = sharded), size_gb = total, sha256 = { file = "hex" } optional
+# (if sha256 is absent the hash is taken from the HF `x-linked-etag` header).
+
+[[model]]
+id = "qwen2.5-coder-7b"
+role = "chat"
+title = "Qwen2.5-Coder 7B Instruct (small)"
+hf_repo = "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"
+vllm_repo = "Qwen/Qwen2.5-Coder-7B-Instruct"
+params_b = 7.6
+layers = 28
+kv_heads = 4
+head_dim = 128
+context = 16384
+tool_calling = true
+vllm_tool_parser = "hermes"
+tags = ["coder", "small"]
+[model.quants.Q4_K_M]
+files = ["qwen2.5-coder-7b-instruct-q4_k_m.gguf"]
+size_gb = 4.7
+[model.quants.Q8_0]
+files = ["qwen2.5-coder-7b-instruct-q8_0.gguf"]
+size_gb = 8.1
+
+[[model]]
+id = "qwen2.5-coder-14b"
+role = "chat"
+title = "Qwen2.5-Coder 14B Instruct (medium)"
+hf_repo = "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF"
+vllm_repo = "Qwen/Qwen2.5-Coder-14B-Instruct"
+params_b = 14.8
+layers = 48
+kv_heads = 8
+head_dim = 128
+context = 16384
+tool_calling = true
+vllm_tool_parser = "hermes"
+tags = ["coder", "medium"]
+[model.quants.Q4_K_M]
+files = ["qwen2.5-coder-14b-instruct-q4_k_m.gguf"]
+size_gb = 9.0
+[model.quants.Q8_0]
+files = ["qwen2.5-coder-14b-instruct-q8_0-00001-of-00004.gguf", "qwen2.5-coder-14b-instruct-q8_0-00002-of-00004.gguf", "qwen2.5-coder-14b-instruct-q8_0-00003-of-00004.gguf", "qwen2.5-coder-14b-instruct-q8_0-00004-of-00004.gguf"]
+size_gb = 15.7
+
+[[model]]
+id = "qwen2.5-coder-32b"
+role = "chat"
+title = "Qwen2.5-Coder 32B Instruct (large)"
+hf_repo = "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF"
+vllm_repo = "Qwen/Qwen2.5-Coder-32B-Instruct"
+params_b = 32.8
+layers = 64
+kv_heads = 8
+head_dim = 128
+context = 16384
+tool_calling = true
+vllm_tool_parser = "hermes"
+tags = ["coder", "large"]
+[model.quants.Q4_K_M]
+files = ["qwen2.5-coder-32b-instruct-q4_k_m.gguf"]
+size_gb = 19.9
+
+[[model]]
+id = "nomic-embed-text-v1.5"
+role = "embedding"
+title = "nomic-embed-text v1.5 (embedding)"
+hf_repo = "nomic-ai/nomic-embed-text-v1.5-GGUF"
+params_b = 0.14
+layers = 12
+kv_heads = 12
+head_dim = 64
+context = 2048
+pooling = "mean"
+tags = ["embedding"]
+[model.quants.Q8_0]
+files = ["nomic-embed-text-v1.5.Q8_0.gguf"]
+size_gb = 0.15
+
+[[model]]
+id = "qwen3-embedding-0.6b"
+role = "embedding"
+title = "Qwen3-Embedding 0.6B (embedding)"
+hf_repo = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+params_b = 0.6
+layers = 28
+kv_heads = 8
+head_dim = 128
+context = 2048
+pooling = "last"
+tags = ["embedding", "multilingual"]
+[model.quants.Q8_0]
+files = ["Qwen3-Embedding-0.6B-Q8_0.gguf"]
+size_gb = 0.64

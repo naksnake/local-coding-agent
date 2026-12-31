@@ -37,6 +37,25 @@ uv run localcode doctor     # 檢查 Docker、服務、tool calling、ripgrep、
 - `deploy/compose.yaml` 的 profiles:`llamacpp`(chat 含 `--jinja`、embedding 含 `--embeddings`)、`vllm`、`search`;
   所有埠只綁 127.0.0.1。NVIDIA GPU 由 `compose.gpu.yaml` 覆蓋(`init` 選 GPU 時 `up` 自動加上)。
 
+## 模型管理(S3)
+```bash
+localcode model recommend        # 依硬體(nvidia-smi / Apple 統一記憶體 / RAM / 磁碟)標示 放得下 / 勉強 / 放不下
+localcode model search coder     # 搜尋 catalog(內建 src/localcode/catalog.toml,可被 ~/.localcode/catalog.toml 覆蓋)
+localcode model pull qwen2.5-coder-7b [--quant Q8_0]
+localcode model use qwen2.5-coder-7b   # 相容性檢查 → 重啟對應服務 → healthcheck + tool calling 測試 → 失敗自動回滾
+localcode model list | rm <id> | import <path> --id <id>
+```
+REPL 內 `/model [id]` 與 `init` 精靈使用同一流程。偵測失敗可手動輸入或設 `LOCALCODE_VRAM_GB / RAM_GB / DISK_GB`。
+- 下載只允許 huggingface.co 與其 CDN(`*.huggingface.co`、`*.hf.co`)及你設定的鏡像
+  (`[models] hf_endpoint`、`extra_hosts`,僅限使用者層級設定);**每一跳重導向都重新驗證**,僅 https。
+  HF token 只讀環境變數 `HF_TOKEN`,且不會送往 CDN。
+- 斷點續傳(Range)、先寫 `.partial`、SHA256 驗證通過才改名(hash 來自 catalog 或 HF 的 `x-linked-etag`;
+  取不到 hash 的權重檔拒絕安裝);下載前檢查磁碟空間;支援分片 GGUF。
+- llama.cpp 只收 `.gguf`;vLLM 預設只收 `.safetensors`(+ config/tokenizer),拒絕 `.bin/.pt/.pkl` 與 `.py`
+  (除非 `--allow-unsafe-format`,會警告);vLLM 永遠不開 `trust_remote_code`。
+- `model use` 把參數寫入 `deploy/.env.models`(不修改 compose.yaml),失敗時還原該檔並重啟前一個模型。
+- LLM 的工具清單沒有任何下載/模型管理工具。
+
 ## 權限
 - 唯讀工具自動允許;`write_file` / `edit_file` / `bash` 詢問 `[y/n/always]`(寫入前顯示 diff)。
 - 模式:`ask`(預設)、`auto-edit`(自動允許檔案寫入,bash 仍詢問)、`plan`(禁止寫入與 bash)。

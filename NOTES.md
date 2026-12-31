@@ -4,8 +4,10 @@
   8 個工具、權限模式、路徑沙盒、壞 JSON 重試、`<tool_call>` fallback、JSONL session/--resume、設定分層。
 - S2:DockerSandbox(容器 session 內重用、鎖定參數、.git/.localcode 唯讀)、HostSandbox(確認+黑名單)、
   deploy/(Dockerfile、compose 三 profiles、gpu override、searxng 設定)、init/up/down/doctor。
+- S3:catalog.toml(3 chat + 2 embedding)、hw 偵測、recommend/search/pull/list/use/rm/import、
+  download.py(白名單+逐跳驗證、Range 續傳、SHA256、格式政策)、use 回滾、/model、init 精靈模型步驟。
 ## 未完成
-- S3 模型管理;S4 聯網;S5 RAG。
+- S4 聯網;S5 RAG。
 ## 如何執行
 - `uv sync && uv run localcode`;測試 `uv run pytest -q`;lint `uv run ruff check .`
 ## 預設決策
@@ -20,5 +22,9 @@
 - 容器逾時會整個重建(docker rm -f),同 session 的容器內狀態會遺失。
 - 啟動時 Docker 不可用只警告(不影響非 bash 工具)。doctor 用真實 chat 請求測 tool calling。
 - 未實際 build 映像/啟動 compose(依指示僅 mock 測試);請自行驗證 `docker compose config`。
+- catalog 的檔名/大小為近似值,未對真實 HF 驗證(請用 `model pull` 實測;hash 取自 x-linked-etag)。
+- `model search` 只搜 catalog,不查 HF API。每個 id 只保留一個已安裝量化(拉新量化會刪舊目錄)。
+- use 的「放不下」判斷會拒絕(--force 可略過);`.env.models` 為 compose 第二個 --env-file。
+- vLLM 本機模型以 /models/<id> 掛載;embedding 一律走 llama.cpp 服務。
 ## 下一步
-- S3。
+- S4。
