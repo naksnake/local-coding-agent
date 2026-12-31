@@ -20,7 +20,7 @@ uv run localcode --resume              # 接續此專案最近 session
 ```
 Exit code:0 成功、1 執行/連線錯誤、2 設定或用法錯誤、3 代理中止(步數/迴圈/無效呼叫)、130 中斷。
 
-REPL 指令:`/help /clear /mode /tokens /compact /exit`。行尾 `\` 或 Alt+Enter 換行。
+REPL 指令:`/help /clear /mode /net /model /tokens /compact /exit`。行尾 `\` 或 Alt+Enter 換行。
 
 ## Docker 沙盒與服務(S2)
 ```bash
@@ -56,6 +56,25 @@ REPL 內 `/model [id]` 與 `init` 精靈使用同一流程。偵測失敗可手�
 - `model use` 把參數寫入 `deploy/.env.models`(不修改 compose.yaml),失敗時還原該檔並重啟前一個模型。
 - LLM 的工具清單沒有任何下載/模型管理工具。
 
+## 聯網(S4)
+工具 `web_search`(SearXNG JSON API,`localcode up --search`)與 `web_fetch`(網頁轉 Markdown)。
+`network.mode`:`off`(不註冊工具)、`ask`(預設,新網域首次存取詢問)、`allowlist`;REPL 用 `/net` 切換。
+```toml
+[network]                      # 僅限使用者層級設定;專案設定只能設 mode = "off"
+mode = "ask"
+allowed_domains = ["docs.python.org", "*.readthedocs.io"]
+searxng_url = "http://127.0.0.1:8888"
+```
+- **SSRF 防護:** 只允許 http/https、80/443、不含帳密的 URL;DNS 解析出任何內網/loopback/link-local/保留位址即拒絕;
+  以驗證過的 IP 連線(憑證仍比對網域)防 DNS rebinding;每次重導向重新驗證(最多 5 次)。
+  只收文字型 content-type,上限 2MB。
+- **外送攔截:** 查詢或 URL 疑似含密鑰、token、私鑰(或查詢像大段程式碼)時拒絕。
+- **Prompt injection:** 網頁內容包在 `<untrusted_web_content>` 並移除偽造標籤。一旦進入 context(tainted),
+  `write_file` / `edit_file` / `bash` 一律人工確認(不受 `always`、`auto-edit`、`--allow-bash` 影響),
+  抓取非你親自輸入的 URL 也要再確認,直到 `/clear`(`--resume`、`/compact` 後仍保持)。
+- `~/.localcode/net.log` 只記時間、網域、狀態碼。
+- `-p` 模式無法詢問:`ask` 模式的聯網一律拒絕;用 `LOCALCODE_NET_MODE=allowlist` 搭配 `allowed_domains`。
+
 ## 權限
 - 唯讀工具自動允許;`write_file` / `edit_file` / `bash` 詢問 `[y/n/always]`(寫入前顯示 diff)。
 - 模式:`ask`(預設)、`auto-edit`(自動允許檔案寫入,bash 仍詢問)、`plan`(禁止寫入與 bash)。
@@ -77,10 +96,14 @@ model = "local"
 base_url = "http://127.0.0.1:8081/v1"
 model = "embed"
 ```
-環境變數:`LOCALCODE_BACKEND/MODE/MAX_STEPS/TOOL_CALL_MODE/CHAT_BASE_URL/CHAT_MODEL/CHAT_API_KEY/EMBED_BASE_URL/EMBED_MODEL`、`LOCALCODE_HOME`。
+環境變數:`LOCALCODE_BACKEND/MODE/MAX_STEPS/TOOL_CALL_MODE/CHAT_BASE_URL/CHAT_MODEL/CHAT_API_KEY/EMBED_BASE_URL/EMBED_MODEL/SANDBOX_MODE/NET_MODE/SEARXNG_URL`、`LOCALCODE_HOME`。
 專案根目錄的 `LOCALCODE.md` 會加入 system prompt。
 
 ## 已知限制
+- `web_fetch` 不走 HTTP(S) proxy(需直連才能驗證目標 IP);只能在需 proxy 的網路關閉聯網。
+- prompt injection 無法完全防止:模型仍可能被網頁誤導,請細看確認提示;搜尋查詢會送到外部搜尋引擎。
+- `network.mode` 只管 web 工具;host 模式的 bash 仍可自行連網(docker 沙盒無網路)。
+- 國際化網域在提示與 allowlist 中以 punycode(`xn--`)表示。
 - 容器掛載專案目錄為可寫:容器內程式能改寫專案檔案(`.git`/`.localcode` 除外)。
 - 敏感檔檢查對 bash 只是盡力而為;專案內的 `.env` 仍會被掛進容器(容器無網路,但指令可讀)。host 模式黑名單同樣可被繞過。
 - 不支援 Windows;`/compact` 品質取決於模型。

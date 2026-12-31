@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config
+from .net import NetState
 from .paths import IGNORE_DIRS, SENSITIVE_CMD_RE, PathError, is_sensitive, resolve_in_root
 
 MAX_READ_LINES = 2000
@@ -29,6 +30,11 @@ class Ctx:
     todos: list[dict] = field(default_factory=list)
     on_write: list = field(default_factory=list)  # callbacks(path) after a successful write
     sandbox: object = None  # localcode.sandbox.Sandbox; created lazily from cfg
+    net: NetState | None = None  # web mode / approvals / taint
+
+    def __post_init__(self):
+        if self.net is None:
+            self.net = NetState(self.cfg.network, self.cfg.network.mode)
 
     def get_sandbox(self):
         if self.sandbox is None:
@@ -252,20 +258,26 @@ class Grep(Tool):
         except re.error as e:
             raise ToolError(f"invalid regex: {e}") from None
         if shutil.which("rg"):
-            cmd = ["rg", "--line-number", "--no-heading", "--color", "never", "--max-columns",
-                   "300", "--glob", "!.env*", "--glob", "!*.pem", "--glob", "!*.key"]
+            cmd = ["rg", "--line-number", "--no-heading", "--with-filename", "--null", "--color",
+                   "never", "--max-columns", "300"]
             if a.get("ignore_case"):
                 cmd.append("-i")
             if a.get("glob"):
                 cmd += ["--glob", a["glob"]]
             cmd += ["-e", pat, "--", str(base)]
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, cwd=ctx.root)
+                r = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                                   timeout=30, cwd=ctx.root)
             except subprocess.TimeoutExpired:
                 raise ToolError("grep timed out") from None
             if r.returncode == 2 and not r.stdout:
                 raise ToolError(r.stderr.strip()[:300])
-            lines = [ln.replace(str(ctx.root) + "/", "", 1) for ln in r.stdout.splitlines()]
+            # Filter on the result path: a caller's --glob can override rg's own exclusions.
+            lines = []
+            for ln in r.stdout.split("\n"):
+                path, sep, rest = ln.partition("\0")
+                if sep and not is_sensitive(path):
+                    lines.append(f"{path.replace(str(ctx.root) + '/', '', 1)}:{rest}")
         else:
             lines = self._py_grep(rx, base, a.get("glob"), ctx, limit)
         more = len(lines) > limit

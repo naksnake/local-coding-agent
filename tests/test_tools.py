@@ -76,3 +76,16 @@ def test_grep_python_fallback(proj, ctx, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _: None)
     (proj / "a.py").write_text("hello\nWORLD\n")
     assert "a.py:2:WORLD" in Grep().run({"pattern": "world", "ignore_case": True}, ctx)
+
+
+@pytest.mark.parametrize("use_rg", [True, False])
+def test_grep_never_returns_sensitive_files(proj, ctx, monkeypatch, use_rg):
+    if not use_rg:
+        monkeypatch.setattr("shutil.which", lambda _: None)
+    for name in (".env", "id_rsa", "server.key", "credentials", "ok.py"):
+        (proj / name).write_text("API_KEY=x\n")
+    for args in ({}, {"glob": ".env*"}, {"glob": "id_rsa"}, {"glob": "*.key"}, {"glob": "*"}):
+        out = Grep().run({"pattern": "API_KEY", **args}, ctx)
+        for name in (".env", "id_rsa", "server.key", "credentials"):
+            assert name not in out, (args, out)
+    assert "ok.py:1:API_KEY=x" in Grep().run({"pattern": "API_KEY"}, ctx)

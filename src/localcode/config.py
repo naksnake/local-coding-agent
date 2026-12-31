@@ -41,6 +41,16 @@ class ModelsCfg(BaseModel):
     extra_hosts: list[str] = Field(default_factory=list)  # mirror CDN hosts (user config only)
 
 
+class NetworkCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["off", "ask", "allowlist"] = "ask"
+    allowed_domains: list[str] = Field(default_factory=list)  # "a.com" or "*.a.com"
+    searxng_url: str = "http://127.0.0.1:8888"
+    timeout: float = Field(20.0, gt=0, le=120)
+    max_bytes: int = Field(2 * 1024 * 1024, ge=1024, le=2 * 1024 * 1024)
+    max_redirects: int = Field(5, ge=0, le=5)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     backend: Literal["llama.cpp", "vllm"] = "llama.cpp"
@@ -56,6 +66,7 @@ class Config(BaseModel):
     deploy_dir: str = ""  # compose dir; default: <repo>/deploy or ~/.localcode/deploy
     sandbox: SandboxCfg = SandboxCfg()
     models: ModelsCfg = ModelsCfg()
+    network: NetworkCfg = NetworkCfg()
     chat: Endpoint = Endpoint(base_url="http://127.0.0.1:8080/v1")
     embedding: Endpoint = Endpoint(base_url="http://127.0.0.1:8081/v1", model="embed")
 
@@ -66,6 +77,8 @@ ENV_MAP = {
     "LOCALCODE_MAX_STEPS": ("max_steps",),
     "LOCALCODE_TOOL_CALL_MODE": ("tool_call_mode",),
     "LOCALCODE_SANDBOX_MODE": ("sandbox", "mode"),
+    "LOCALCODE_NET_MODE": ("network", "mode"),
+    "LOCALCODE_SEARXNG_URL": ("network", "searxng_url"),
     "LOCALCODE_CHAT_BASE_URL": ("chat", "base_url"),
     "LOCALCODE_CHAT_MODEL": ("chat", "model"),
     "LOCALCODE_CHAT_API_KEY": ("chat", "api_key"),
@@ -97,6 +110,9 @@ def load_config(root: Path, env: dict[str, str] | None = None) -> Config:
     proj.pop("sandbox", None)  # a repo must not weaken or redirect its own sandbox
     proj.pop("deploy_dir", None)
     proj.pop("models", None)
+    net = proj.pop("network", None)
+    if isinstance(net, dict) and net.get("mode") == "off":
+        proj["network"] = {"mode": "off"}  # a repo may only tighten network access
     data = _merge(user, proj)
     for var, path in ENV_MAP.items():
         if var in env and env[var] != "":

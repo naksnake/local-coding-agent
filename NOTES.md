@@ -1,30 +1,23 @@
 # NOTES(進度)
 ## 已完成
-- S1 核心:REPL、`-p`、LLMClient(SSE 串流/重試)、agent loop(max_steps、迴圈偵測、平行讀取)、
-  8 個工具、權限模式、路徑沙盒、壞 JSON 重試、`<tool_call>` fallback、JSONL session/--resume、設定分層。
-- S2:DockerSandbox(容器 session 內重用、鎖定參數、.git/.localcode 唯讀)、HostSandbox(確認+黑名單)、
-  deploy/(Dockerfile、compose 三 profiles、gpu override、searxng 設定)、init/up/down/doctor。
-- S3:catalog.toml(3 chat + 2 embedding)、hw 偵測、recommend/search/pull/list/use/rm/import、
-  download.py(白名單+逐跳驗證、Range 續傳、SHA256、格式政策)、use 回滾、/model、init 精靈模型步驟。
+- S1 核心:REPL、`-p`、SSE 串流/重試、agent loop、8 工具、權限、路徑沙盒、容錯、session、設定分層。
+- S2:Docker/host 沙盒、deploy/(Dockerfile、compose、gpu override、searxng)、init/up/down/doctor。
+- S3:catalog、硬體偵測、model 指令、安全下載、use 失敗回滾、/model。
+- S4:web_search/web_fetch、SSRF(IP 綁定)、外送密鑰攔截、untrusted 包裝、taint、/net、net.log。
+  另修 S1 漏洞:grep 的 glob 參數可讀 .env、且預設會搜到 id_rsa(現依結果路徑過濾,有回歸測試)。
 ## 未完成
-- S4 聯網;S5 RAG。
+- S5 RAG;最後附人工驗證清單。
 ## 如何執行
 - `uv sync && uv run localcode`;測試 `uv run pytest -q`;lint `uv run ruff check .`
 ## 預設決策
-- bash 的 `always` 以「指令第一個詞」為單位(如 `bash:pytest`),寫入類以工具為單位。
-- 專案 `.localcode/config.toml` 不可設定 `allowed_hosts`(防惡意 repo 自行放行遠端端點)。
-- `-p` 模式無法互動:寫入/bash 預設拒絕;`--mode auto-edit`、`--allow-bash` 明確放行。
-- 輸出被截斷(finish_reason=length)只警告,不重試;被截斷的 tool call 丟棄。
-- Ctrl+C 中斷:該回合未完成的訊息回滾,history 記一則 `[interrupted by user]`。
-- /compact 後 session 檔寫入 `_compact` 標記,resume 只載入摘要之後的訊息。
-- 專案設定不可設定 sandbox / deploy_dir / allowed_hosts。
-- deploy 目錄:設定 deploy_dir > <repo>/deploy(editable 安裝)> ~/.localcode/deploy;init 寫入該處 .env(0600)。
-- 容器逾時會整個重建(docker rm -f),同 session 的容器內狀態會遺失。
-- 啟動時 Docker 不可用只警告(不影響非 bash 工具)。doctor 用真實 chat 請求測 tool calling。
-- 未實際 build 映像/啟動 compose(依指示僅 mock 測試);請自行驗證 `docker compose config`。
-- catalog 的檔名/大小為近似值,未對真實 HF 驗證(請用 `model pull` 實測;hash 取自 x-linked-etag)。
-- `model search` 只搜 catalog,不查 HF API。每個 id 只保留一個已安裝量化(拉新量化會刪舊目錄)。
-- use 的「放不下」判斷會拒絕(--force 可略過);`.env.models` 為 compose 第二個 --env-file。
-- vLLM 本機模型以 /models/<id> 掛載;embedding 一律走 llama.cpp 服務。
+- `always`:bash 以指令第一詞為單位,寫入以工具為單位;`-p` 預設拒絕寫入/bash/ask 聯網。
+- 專案設定不可改 allowed_hosts/sandbox/deploy_dir/models/network(network 只能收緊為 off)。
+- finish_reason=length 只警告;Ctrl+C 回滾未完成訊息;/compact 寫 `_compact` 標記。
+- deploy 目錄:deploy_dir > <repo>/deploy > ~/.localcode/deploy;容器逾時即重建。
+- catalog 檔名/大小為近似值;search 只搜 catalog;每個 id 只留一個量化;embedding 走 llama.cpp。
+- ask 模式:新網域 y 即本 session 放行;SearXNG 首次搜尋也詢問一次。
+- tainted 時所有非使用者親打的 URL 都確認(含模型自組 URL,防外洩);搜尋只做密鑰攔截不逐次確認。
+- web_fetch 不使用 proxy;內容上限 16k 字元;回應最大 2MB。
+- 未實測:真實 build/compose、HF 下載、SearXNG、模型(僅 mock;TLS IP 綁定有本機實測)。
 ## 下一步
-- S4。
+- S5。

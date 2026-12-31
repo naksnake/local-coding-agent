@@ -8,11 +8,13 @@ from dataclasses import dataclass
 
 from .config import Config
 from .llm import LLMClient, LLMError
+from .net import UNTRUSTED_TAG, wrap_untrusted
 from .parsing import ArgError, ToolCall, extract_text_tool_calls, parse_args, validate_args
 from .permissions import Permissions
 from .prompts import build_system_prompt
 from .session import Session
 from .tools import Ctx, Tool, ToolError, truncate
+from .webtools import web_tools
 
 MAX_BAD_CALLS = 3
 LOOP_N = 3
@@ -47,6 +49,9 @@ class Agent:
         self.messages: list[dict] = messages or []
         self._saved = len(self.messages)
         self.last_usage: dict = {}
+        # A resumed conversation that contains web content stays tainted.
+        if any(f"<{UNTRUSTED_TAG}" in str(m.get("content") or "") for m in self.messages):
+            ctx.net.tainted = True
 
     # ---- history -------------------------------------------------------
     def _commit(self) -> None:
@@ -57,6 +62,15 @@ class Agent:
     def reset(self, session: Session | None) -> None:
         self.messages, self._saved, self.session = [], 0, session
         self.ctx.todos.clear()
+        self.ctx.net.reset()
+
+    def set_net_mode(self, mode: str) -> None:
+        self.ctx.net.mode = mode
+        for name, tool in web_tools().items():
+            if mode == "off":
+                self.tools.pop(name, None)
+            else:
+                self.tools[name] = tool
 
     def system_prompt(self) -> str:
         return build_system_prompt(self.ctx.root, self.perms.mode, self.tools,
@@ -67,6 +81,7 @@ class Agent:
 
     # ---- one user turn -------------------------------------------------
     def run_turn(self, user_text: str) -> TurnResult:
+        self.ctx.net.note_user_text(user_text)
         self.messages.append({"role": "user", "content": user_text})
         sigs: list[str] = []
         bad = 0
@@ -205,8 +220,10 @@ class Agent:
                "goals, decisions, files touched, open TODOs. Output only the summary."}
         resp = self.client.chat([{"role": "system", "content": self.system_prompt()},
                                  *self._plain(), ask], None, None)
-        summary = {"role": "user",
-                   "content": f"[Summary of earlier conversation]\n{resp.content.strip()}"}
+        text = resp.content.strip()
+        if self.ctx.net.tainted:  # the summary may carry injected text: keep it marked
+            text = wrap_untrusted(text, "compacted conversation")
+        summary = {"role": "user", "content": f"[Summary of earlier conversation]\n{text}"}
         self.messages = [summary]
         self._saved = 0  # session file keeps full history; summary appended on next commit
         if self.session:

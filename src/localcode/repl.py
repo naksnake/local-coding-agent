@@ -13,6 +13,7 @@ from rich.syntax import Syntax
 
 from .agent import Agent, TurnResult, Ui
 from .config import Config, home_dir
+from .net import clean_ctrl
 
 HELP = """\
 /help          顯示說明
@@ -21,6 +22,7 @@ HELP = """\
 /tokens        顯示目前 context 估計用量
 /compact       用模型摘要壓縮對話
 /model [id]    顯示或切換模型(同 `localcode model use`)
+/net [m]       顯示或切換聯網模式 (off | ask | allowlist)
 /exit          離開
 輸入:Enter 送出;行尾加 \\ 或按 Alt+Enter 換行;Ctrl+C 中斷。"""
 
@@ -37,6 +39,7 @@ class RichUi(Ui):
         self._streamed = False
 
     def token(self, s):
+        s = clean_ctrl(s)  # model output may echo terminal escapes from web pages / files
         self.out.write(s)
         self.out.flush()
         self._streamed = True
@@ -56,7 +59,7 @@ class RichUi(Ui):
 
     def tool_result(self, name, text):
         if not self.quiet:
-            first = text.strip().splitlines()[:3]
+            first = clean_ctrl(text).strip().splitlines()[:3]
             self.c.print("  " + "\n  ".join(x[:160] for x in first), style="dim", markup=False,
                          highlight=False)
 
@@ -64,6 +67,8 @@ class RichUi(Ui):
 def make_confirm(console: Console):
     def confirm(title: str, detail: str) -> str:
         console.print(f"\n[bold yellow]需要確認:{title}[/]")
+        # Show control characters visibly so a command / diff cannot hide part of itself.
+        detail = "".join(c if c in "\n\t" or c.isprintable() else repr(c)[1:-1] for c in detail)
         if detail.lstrip().startswith(("---", "(new file")):
             console.print(Syntax(detail, "diff", theme="ansi_dark"))
         else:
@@ -132,6 +137,12 @@ def run_repl(agent: Agent, cfg: Config, console: Console,
                 if arg.strip() in ("ask", "auto-edit", "plan"):
                     agent.perms.mode = arg.strip()
                 console.print(f"mode: {agent.perms.mode}")
+            elif cmd == "/net":
+                if arg.strip() in ("off", "ask", "allowlist"):
+                    agent.set_net_mode(arg.strip())
+                net = agent.ctx.net
+                console.print(f"net: {net.mode}" + (",context 含網頁內容(寫入/指令需確認,/clear 解除)"
+                                                    if net.tainted else ""))
             elif cmd == "/tokens":
                 est = agent.token_estimate()
                 used = agent.last_usage.get("prompt_tokens")

@@ -26,6 +26,7 @@ from .repl import RichUi, handle_result, make_confirm, run_repl
 from .sandbox import make_sandbox
 from .session import Session
 from .tools import Ctx, default_tools
+from .webtools import web_tools
 
 app = typer.Typer(add_completion=False, help="localcode — 本地版 agentic coding assistant")
 EXIT = {"ok": 0, "length": 0, "error": 1, "max_steps": 3, "loop": 3, "bad_calls": 3,
@@ -88,6 +89,8 @@ def main(
     session = session or Session.new(root)
 
     tools = default_tools()
+    if cfg.network.mode != "off":
+        tools.update(web_tools())
     cctx = Ctx(root, cfg)
     if cfg.sandbox.mode == "host":
         console.print("[yellow]警告:sandbox.mode=host,bash 將直接在本機執行(無容器隔離),"
@@ -106,8 +109,9 @@ def main(
     atexit.register(cctx.sandbox.close)
     out_console = Console(stderr=True)
     ui = RichUi(out_console, quiet_tools=not interactive)
-    perms = Permissions(cfg.mode, make_confirm(out_console) if interactive else None,
-                        auto_bash=allow_bash)
+    confirm = make_confirm(out_console) if interactive else None
+    perms = Permissions(cfg.mode, confirm, auto_bash=allow_bash)
+    cctx.net.confirm = confirm
     agent = Agent(cfg, OpenAICompatClient(cfg), cctx, tools, perms, ui, session,
                   messages)
     if interactive:

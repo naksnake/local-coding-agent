@@ -30,7 +30,7 @@ class Permissions:
         return tool.name
 
     def authorize(self, tool: Tool, args: dict, ctx: Ctx) -> tuple[bool, str]:
-        if tool.kind in ("read", "meta"):
+        if tool.kind in ("read", "meta", "net"):  # net tools enforce NetState's own policy
             return True, ""
         if self.mode == "plan":
             return False, ("plan mode: writes and commands are disabled. "
@@ -40,15 +40,22 @@ class Permissions:
         except ToolError as e:
             return False, f"error: {e}"
         key = self._key(tool, args)
-        if key in self.always or (tool.kind == "write" and self.mode == "auto-edit"):
+        # Taint: with web content in context, every write/command needs a fresh human yes.
+        tainted = ctx.net.tainted
+        if not tainted and (key in self.always
+                            or (tool.kind == "write" and self.mode == "auto-edit")):
             return True, ""
         if self.confirm is None:
+            if tainted:
+                return False, ("denied: web content is in context, so writes and commands need "
+                               "interactive confirmation (/clear resets this)")
             if tool.kind == "exec" and self.auto_bash:
                 return True, ""
             return False, "denied: no interactive confirmation available (non-interactive mode)"
-        ans = (self.confirm(tool.name, detail) or "n").strip().lower()
+        title = f"{tool.name}(context 含網頁內容,需人工確認)" if tainted else tool.name
+        ans = (self.confirm(title, detail) or "n").strip().lower()
         if ans in ("a", "always"):
-            if tool.kind == "exec" and key == "bash:<unparsed>":
+            if tainted or (tool.kind == "exec" and key == "bash:<unparsed>"):
                 return True, ""
             self.always.add(key)
             return True, ""

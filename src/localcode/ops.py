@@ -6,8 +6,11 @@ import json
 import os
 import secrets
 import shutil
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
+
+import httpx
 
 from .config import Config, home_dir
 from .llm import LLMClient, LLMError
@@ -146,6 +149,19 @@ def check_embedding(client: LLMClient) -> Check:
                      "RAG 才需要;llama.cpp 需 --embeddings --pooling mean")
 
 
+def check_searxng(cfg: Config, transport=None) -> Check:
+    url = cfg.network.searxng_url.rstrip("/")
+    hint = "localcode up --search;settings.yml 需 search.formats: [html, json];不用聯網可設 network.mode=off"
+    try:
+        with httpx.Client(transport=transport, timeout=10, trust_env=False) as c:
+            r = c.get(url + "/search?" + urllib.parse.urlencode({"q": "test", "format": "json"}))
+        r.raise_for_status()
+        r.json()["results"]
+        return Check("SearXNG", "ok", url)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        return Check("SearXNG", "warn", str(e)[:120], hint)
+
+
 def check_tools() -> list[Check]:
     return [
         Check("ripgrep", "ok", shutil.which("rg") or "") if shutil.which("rg") else
@@ -164,6 +180,8 @@ def run_doctor(cfg: Config, client: LLMClient, runner: Runner = default_runner) 
                          "建議改回 docker"))
     res += check_tool_calling(cfg, client)
     res.append(check_embedding(client))
+    if cfg.network.mode != "off":
+        res.append(check_searxng(cfg))
     res += check_tools()
     return res
 
