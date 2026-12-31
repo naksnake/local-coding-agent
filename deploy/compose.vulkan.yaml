@@ -1,0 +1,10 @@
+# Vulkan override for llama.cpp: AMD Radeon (discrete or integrated) through the Mesa drivers
+# inside the image. `localcode up` adds it when LOCALCODE_ACCEL=vulkan in deploy/.env.
+services:
+  llamacpp-chat:
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-vulkan}
+    devices: &dri
+      - /dev/dri:/dev/dri
+  llamacpp-embed:
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-vulkan}
+    devices: *dri

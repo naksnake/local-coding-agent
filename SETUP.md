@@ -62,24 +62,43 @@ llama-server -hf Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M --jinja -c 16384 --h
 
 `--jinja` 必須加,否則模型無法呼叫工具。這個方式不需要設定檔。
 
-### B. 由 localcode 管理(Linux + NVIDIA GPU)
+### B. 由 localcode 自動設定(Linux:NVIDIA 或 AMD 顯示卡)
 
-需先安裝 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)。
+先確認驅動:
+
+| 顯示卡 | 需要 |
+|---|---|
+| NVIDIA | 驅動(`nvidia-smi` 能執行)與 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) |
+| AMD Radeon(獨顯或內顯) | Linux 內建的 amdgpu 驅動即可;以 Vulkan 加速,不需安裝 ROCm |
+
+看偵測結果與建議(不會修改任何東西):
+
+```bash
+localcode hw
+```
+
+套用。會顯示建議的加速方式、模型、量化、context 與 GPU offload,確認後寫入設定,並詢問是否下載、啟用模型:
 
 ```bash
 localcode init
 ```
+
+完全不詢問、連模型一起下載並啟用:
+
 ```bash
-localcode model recommend
-```
-```bash
-localcode model pull qwen2.5-coder-7b
-```
-```bash
-localcode model use qwen2.5-coder-7b
+localcode init --yes --models
 ```
 
-`model use` 會啟動服務並測試工具呼叫,失敗會自動還原。之後開機用 `localcode up`,停止用 `localcode down`。
+之後開機用 `localcode up`,停止用 `localcode down`。換模型用 `localcode model use <id>`(失敗會自動還原)。
+
+建議的規則:
+
+- 同時有 AMD 內顯與 NVIDIA 獨顯(常見於筆電)時使用 NVIDIA;AMD 獨顯與內顯並存時使用獨顯。
+- 選「放得進顯示記憶體的最大模型」;同一個模型優先加大 context(到 32768),其次才是較高的量化。
+- AMD 內顯與純 CPU 只建議 7B 模型:更大的放得下,但會慢到難以使用。
+- 記憶體不夠時改為部分 offload(`-ngl` 設為放得下的層數),並提示速度較慢。
+- WSL2 內只能使用 NVIDIA。AMD 顯示卡請在 Windows 原生執行 Vulkan 版 llama-server。
+- 偵測有誤時可覆寫後重跑:`LOCALCODE_GPU_VENDOR=nvidia|amd|none`、`LOCALCODE_VRAM_GB`、`LOCALCODE_RAM_GB`。
 
 ## 5. 設定 Git
 
@@ -109,7 +128,8 @@ git push --dry-run
 localcode doctor
 ```
 
-「Docker」「沙盒映像」「Chat 服務」「Tool calling」「git」「Git repository」應為 ✓。
+「Docker」「沙盒映像」「GPU」「Chat 服務」「Tool calling」「git」「Git repository」應為 ✓
+(沒有顯示卡時「GPU」會是 `!`)。
 「Embedding」「索引」「SearXNG」是選用功能,出現 `!` 可以忽略。每個 ✗ 下面都有修復方式。
 
 ## 7. 開始使用
@@ -185,6 +205,8 @@ ssh -L 8765:127.0.0.1:8765 user@host
 |---|---|
 | `Docker is not available` | 啟動 Docker;Linux 確認已加入 `docker` 群組並重新登入 |
 | `failed to start sandbox container` | 沙盒映像還沒 build,回到第 3 步 |
+| `NVIDIA Container Toolkit` ✗ | 安裝後執行 `sudo nvidia-ctk runtime configure --runtime=docker`,再 `sudo systemctl restart docker` |
+| `GPU 設定` 顯示與硬體不符 | 重新執行 `localcode init` |
 | `Tool calling` ✗ | llama-server 加 `--jinja`;仍失敗就換模型,或設 `tool_call_mode = "text"` |
 | 回覆中斷、提示 context 超限 | 按 context 用量壓縮對話,或加大 `-c` 並同步設定 `context_tokens` |
 | 網頁顯示「權杖無效」 | 重新啟動後網址會變,請用終端機最新印出的網址 |

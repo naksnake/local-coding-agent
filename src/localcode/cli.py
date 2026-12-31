@@ -14,8 +14,9 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from . import ops
+from .autoconf import Plan, format_plan, make_plan
 from .config import Config, home_dir, load_config
-from .hw import HW, detect
+from .hw import HW, describe, detect
 from .llm import OpenAICompatClient
 from .models import LABEL, ModelError, ModelManager, recommend
 from .models import search as catalog_search
@@ -123,46 +124,104 @@ def _cfg_or_exit() -> Config:
         raise typer.Exit(2) from None
 
 
+def _customize(a: dict) -> dict:
+    """Manual answers, starting from the detected recommendation."""
+    a = dict(a)
+    a["backend"] = typer.prompt("推論後端 (llama.cpp / vllm)", default=a["backend"])
+    if a["backend"] not in ("llama.cpp", "vllm"):
+        raise StartupError("後端只能是 llama.cpp 或 vllm")
+    before = a["accel"]
+    a["accel"] = "cuda" if a["backend"] == "vllm" else typer.prompt(
+        "GPU 加速 (cuda = NVIDIA / vulkan = AMD / cpu)", default=a["accel"])
+    if a["accel"] not in ("cuda", "vulkan", "cpu"):
+        raise StartupError("GPU 加速只能是 cuda、vulkan 或 cpu")
+    if a["accel"] != before:
+        a["chat_ngl"] = a["embed_ngl"] = 0 if a["accel"] == "cpu" else 99
+    a["ctx"] = typer.prompt("context 長度", default=a["ctx"])
+    if not str(a["ctx"]).isdigit() or int(a["ctx"]) < 2048:
+        raise StartupError("context 長度必須是 2048 以上的整數")
+    a["models_dir"] = typer.prompt("模型目錄 (放 .gguf)", default=a["models_dir"])
+    if a["backend"] == "vllm":
+        a["vllm_model"] = typer.prompt("vLLM 模型 (HF repo)", default=a["vllm_model"])
+        a["vllm_parser"] = typer.prompt("vLLM --tool-call-parser", default=a["vllm_parser"])
+    a["sandbox"] = typer.prompt("bash 沙盒 (docker / host)", default=a["sandbox"])
+    if a["sandbox"] not in ("docker", "host"):
+        raise StartupError("沙盒只能是 docker 或 host")
+    return a
+
+
+def _show_plan(m: ModelManager, ask: bool) -> Plan:
+    hw = _hw(m, ask)
+    plan = make_plan(hw, m.catalog)
+    typer.echo(describe(hw) + "\n\n建議設定\n" + format_plan(plan))
+    return plan
+
+
 @app.command()
-def init(yes: bool = typer.Option(False, "--yes", "-y", help="全部採用預設值")):
-    """互動精靈:產生 ~/.localcode/config.toml 與 deploy/.env。"""
+def hw():
+    """偵測 NVIDIA / AMD / Apple 硬體並顯示建議設定(不會修改任何東西)。"""
+    plan = _show_plan(ModelManager(_cfg_or_exit()), ask=False)
+    if plan.chat:
+        typer.echo(f"\n不用 Docker、自行啟動模型的指令:\n  {plan.host_command()}")
+    typer.echo("\n套用這些設定:localcode init")
+
+
+@app.command()
+def init(yes: bool = typer.Option(False, "--yes", "-y", help="不詢問,直接套用偵測到的建議設定"),
+         models: bool = typer.Option(False, "--models", help="同時下載並啟用建議的模型")):
+    """偵測硬體後自動產生 ~/.localcode/config.toml 與 deploy/.env。"""
     d = ops.deploy_dir(Config())
     envp, cfgp = d / ".env", home_dir() / "config.toml"
+    plan = _show_plan(ModelManager(Config(), say=typer.echo), ask=not yes)
+    typer.echo("")
     if (envp.exists() or cfgp.exists()) and not yes and not typer.confirm(
             "設定檔已存在,要覆寫嗎?", default=False):
         raise typer.Exit(0)
-
-    def ask(label, default):
-        return default if yes else typer.prompt(label, default=default)
-
-    backend = ask("推論後端 (llama.cpp / vllm)", "llama.cpp")
-    if backend not in ("llama.cpp", "vllm"):
-        typer.echo("後端只能是 llama.cpp 或 vllm", err=True)
-        raise typer.Exit(2)
-    a = {
-        "backend": backend,
-        "gpu": False if yes else typer.confirm("使用 NVIDIA GPU?", default=True),
-        "models_dir": ask("模型目錄 (放 .gguf)", str(home_dir() / "models")),
-        "chat_file": ask("chat 模型檔名 (.gguf)", "chat.gguf"),
-        "embed_file": ask("embedding 模型檔名 (.gguf)", "embed.gguf"),
-        "vllm_model": ask("vLLM 模型 (HF repo)", "Qwen/Qwen2.5-Coder-7B-Instruct"),
-        "vllm_parser": ask("vLLM --tool-call-parser", "hermes"),
-        "ctx": ask("context 長度", "16384"),
-        "sandbox": ask("bash 沙盒 (docker / host)", "docker"),
-    }
-    if not str(a["ctx"]).isdigit():
-        typer.echo("context 長度必須是整數", err=True)
-        raise typer.Exit(2)
-    if a["sandbox"] not in ("docker", "host"):
-        typer.echo("沙盒只能是 docker 或 host", err=True)
-        raise typer.Exit(2)
+    a, custom = plan.answers(), False
+    if not yes:
+        choice = typer.prompt("套用以上建議? [y = 套用 / c = 自訂 / n = 取消]", default="y").strip().lower()
+        if choice not in ("y", "c"):
+            raise typer.Exit(0)
+        custom = choice == "c"
+    try:
+        a = _customize(a) if custom else a
+    except StartupError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2) from None
     ops.write_private(envp, ops.render_env(a))
     ops.write_private(cfgp, ops.render_config(a))
-    typer.echo(f"已寫入 {cfgp} 與 {envp}。下一步:docker build -t localcode-sandbox "
-               f"{d / 'sandbox'};localcode up;localcode doctor")
-    if not yes and typer.confirm("現在要挑選、下載並切換模型嗎?(與 `localcode model` 同一流程)",
-                                 default=False):
-        model_wizard(_cfg_or_exit())
+    typer.echo(f"已寫入 {cfgp} 與 {envp}。")
+    if plan.accel == "host" and not custom:
+        typer.echo(f"請在主機啟動模型(Docker 無法使用 Metal):\n  {plan.host_command()}")
+        return
+    cfg = _cfg_or_exit()
+    if custom:
+        if typer.confirm("現在要挑選、下載並切換模型嗎?", default=False):
+            model_wizard(cfg)
+        return
+    chosen = [r for r in (plan.chat, plan.embed) if r]
+    size = sum(r.weights_gb for r in chosen)
+    if chosen and (models or (not yes and typer.confirm(
+            f"現在下載並啟用建議的模型(約 {size:.1f} GB)?", default=False))):
+        m = _mgr()
+        try:
+            for r in chosen:
+                if r.entry.id not in m.registry() or m.registry()[r.entry.id]["quant"] != r.quant:
+                    m.pull(r.entry.id, r.quant)
+                typer.echo(m.use(r.entry.id, plan.ctx if r.entry.role == "chat" else None,
+                                 hw=plan.hw))
+        except ModelError as e:
+            typer.echo(f"錯誤:{e}", err=True)
+            raise typer.Exit(1) from None
+        typer.echo("完成。執行 localcode doctor 檢查。")
+        return
+    ids = " 與 ".join(f"localcode model pull {r.entry.id} --quant {r.quant}" for r in chosen)
+    typer.echo("下一步:\n  1. docker build -t localcode-sandbox " + str(d / "sandbox")
+               + (f"\n  2. {ids}" if ids else "")
+               + "".join(f"\n  {i}. localcode model use {r.entry.id}"
+                         + (f" --ctx {plan.ctx}" if r.entry.role == "chat" else "")
+                         for i, r in enumerate(chosen, 3))
+               + "\n  最後:localcode doctor")
 
 
 @app.command()
@@ -211,13 +270,16 @@ def _mgr() -> ModelManager:
     return ModelManager(_cfg_or_exit(), say=typer.echo, on_progress=on_progress)
 
 
-def _hw(mgr: ModelManager) -> HW:
+def _hw(mgr: ModelManager, ask: bool = True) -> HW:
     hw = detect(mgr.dir)
     for attr, label in (("ram_gb", "RAM (GB)"), ("disk_gb", "可用磁碟 (GB)")):
-        if attr in hw.missing:
+        if attr in hw.missing and not ask:
+            setattr(hw, attr, 16.0)
+        elif attr in hw.missing:
             setattr(hw, attr, float(typer.prompt(f"無法偵測 {label},請手動輸入", default="16")))
-    if hw.kind == "cpu" and hw.vram_gb <= 0 and "LOCALCODE_VRAM_GB" not in __import__("os").environ:
-        typer.echo("(未偵測到 GPU;可用環境變數 LOCALCODE_VRAM_GB 覆寫)")
+    if hw.kind == "cpu":
+        typer.echo("(未偵測到可用 GPU;偵測有誤時可設 LOCALCODE_GPU_VENDOR=nvidia|amd 與 "
+                   "LOCALCODE_VRAM_GB 覆寫)")
     return hw
 
 
@@ -232,8 +294,7 @@ def model_recommend(ctx: int = typer.Option(0, "--ctx", help="context 長度(預
     """依硬體估算(模型檔 + KV cache + overhead)標示放得下 / 勉強 / 放不下。"""
     m = _mgr()
     hw = _hw(m)
-    typer.echo(f"硬體:{hw.kind} {hw.name} VRAM={hw.vram_gb:.0f}GB RAM={hw.ram_gb:.0f}GB "
-               f"磁碟={hw.disk_gb:.0f}GB")
+    typer.echo(describe(hw))
     _print_recs(recommend(hw, m.catalog, m.cfg.backend, ctx or None))
 
 

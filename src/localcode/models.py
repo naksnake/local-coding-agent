@@ -65,7 +65,13 @@ def judge(hw: HW, need: float, backend: str) -> tuple[str, str]:
     n = f"需要約 {need:.1f} GB"
     if backend == "vllm" and hw.kind != "nvidia":
         return "no", "vLLM 需要 NVIDIA GPU"
-    if hw.kind == "nvidia" and hw.vram_gb > 0:
+    if hw.kind == "amd" and hw.shared:
+        if need <= hw.vram_gb * 0.9:
+            return "ok", f"{n},內顯可用的共用記憶體約 {hw.vram_gb:.0f} GB(速度有限)"
+        if need <= hw.ram_gb * 0.7:
+            return "tight", f"{n},超過內顯可用記憶體,部分改由 CPU 執行,速度慢"
+        return "no", f"{n},超過 RAM {hw.ram_gb:.0f} GB"
+    if hw.kind in ("nvidia", "amd") and hw.vram_gb > 0:
         budget = hw.vram_gb * 0.92
         if need <= budget:
             return "ok", f"{n},可全部放進 VRAM ({hw.vram_gb:.0f} GB)"
@@ -82,6 +88,17 @@ def judge(hw: HW, need: float, backend: str) -> tuple[str, str]:
     if need <= hw.ram_gb * 0.7:
         return "tight", f"{n},僅 CPU 推論 (RAM {hw.ram_gb:.0f} GB),速度慢"
     return "no", f"{n},超過 RAM {hw.ram_gb:.0f} GB"
+
+
+def offload_layers(hw: HW, e: Entry, quant: str, ctx: int) -> int:
+    """llama.cpp -ngl: everything when the model fits, a share of the layers when it does not."""
+    if hw.kind == "cpu":
+        return 0
+    w, kv, ov = estimate(e, quant, ctx, "llama.cpp")
+    budget = hw.ram_gb * 0.7 if hw.kind == "apple" else hw.vram_gb * (0.9 if hw.shared else 0.92)
+    if w + kv + ov <= budget:
+        return 99
+    return max(0, min(e.layers, int(e.layers * (budget - kv - ov) / w)))
 
 
 def recommend(hw: HW, catalog: dict[str, Entry], backend: str, ctx: int | None = None) -> list[Rec]:
@@ -350,8 +367,15 @@ class ModelManager:
         service, profile = self._service(role, backend)
         env_path = self.deploy / ".env.models"
         prev_text = env_path.read_text() if env_path.is_file() else None
-        gpu = ops.read_env(self.deploy / ".env").get("LOCALCODE_GPU") == "1"
-        updates = self._env_updates(rec, role, backend, ctx, gpu)
+        gpu = ops.accel(self.deploy)
+        ngl = 99 if gpu else 0
+        if gpu and hw is not None and rec["id"] in self.catalog and rec["quant"] in \
+                self.catalog[rec["id"]].quants:
+            ngl = offload_layers(hw, self.catalog[rec["id"]], rec["quant"],
+                                 ctx if role == "chat" else min(ctx, 2048))
+            if role == "embedding" and hw.shared:
+                ngl = 0
+        updates = self._env_updates(rec, role, backend, ctx, ngl)
         merged = ops.read_env(env_path) | updates
         merged["MODELS_DIR"] = str(self.dir)
         ops.write_private(env_path, "# written by `localcode model use`\n"
@@ -383,19 +407,19 @@ class ModelManager:
             return "llamacpp-embed", "llamacpp"
         return ("llamacpp-chat", "llamacpp") if backend == "llama.cpp" else ("vllm", "vllm")
 
-    def _env_updates(self, rec, role, backend, ctx, gpu) -> dict[str, str]:
+    def _env_updates(self, rec, role, backend, ctx, ngl: int) -> dict[str, str]:
         if role == "embedding":
             return {"EMBED_MODEL_FILE": f"{rec['dir']}/{rec['main_file']}",
                     "EMBED_POOLING": rec.get("pooling", "mean"),
-                    "EMBED_NGL": "99" if gpu and backend == "llama.cpp" else "0"}
+                    "EMBED_NGL": str(ngl if backend == "llama.cpp" else 0)}
         if backend == "llama.cpp":
             return {"CHAT_MODEL_FILE": f"{rec['dir']}/{rec['main_file']}", "CHAT_CTX": str(ctx),
-                    "CHAT_NGL": "99" if gpu else "0"}
+                    "CHAT_NGL": str(ngl)}
         return {"VLLM_MODEL": f"/models/{rec['dir']}", "VLLM_TOOL_PARSER": rec["parser"],
                 "CHAT_CTX": str(ctx)}  # trust_remote_code is never enabled
 
-    def _compose(self, profile: str, gpu: bool, *args: str) -> tuple[int, str]:
-        g = gpu and self.cfg.backend == "llama.cpp"
+    def _compose(self, profile: str, gpu: str, *args: str) -> tuple[int, str]:
+        g = gpu if self.cfg.backend == "llama.cpp" else ""
         return self.runner(ops.compose_cmd(self.deploy, [profile], g, *args), 1800)
 
     def _restart_and_check(self, service, profile, role, gpu) -> str | None:

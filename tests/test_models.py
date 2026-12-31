@@ -400,13 +400,13 @@ def test_recommend_verdicts():
 def test_hw_detect_nvidia_apple_env_and_missing(tmp_path):
     smi = "NVIDIA RTX 4090, 24564\n"
     run = lambda argv: smi if argv[0] == "nvidia-smi" else None  # noqa: E731
-    hw = detect(tmp_path, {}, run, "Linux", "x86_64")
+    hw = detect(tmp_path, {}, run, "Linux", "x86_64", sysfs=tmp_path / "none")
     assert hw.kind == "nvidia" and 23 < hw.vram_gb < 25 and hw.disk_gb > 0
     mac = detect(tmp_path, {}, lambda a: str(32 * 1024**3) if a[0] == "sysctl" else None,
                  "Darwin", "arm64")
     assert mac.kind == "apple" and mac.vram_gb == mac.ram_gb == 32
     o = detect(tmp_path, {"LOCALCODE_VRAM_GB": "12", "LOCALCODE_RAM_GB": "48"}, lambda a: None,
-               "Linux", "x86_64")
+               "Linux", "x86_64", sysfs=tmp_path / "none")
     assert o.kind == "nvidia" and o.vram_gb == 12 and o.ram_gb == 48
     none = detect(tmp_path, {}, lambda a: None, "Darwin", "x86_64")
     assert "ram_gb" in none.missing  # caller falls back to manual input

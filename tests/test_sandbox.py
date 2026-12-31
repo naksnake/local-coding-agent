@@ -159,10 +159,11 @@ def test_compose_cmd_and_profiles(tmp_path, cfg):
 
 def test_render_env_and_private_write(tmp_path):
     a = {"models_dir": "/m", "chat_file": "c.gguf", "embed_file": "e.gguf", "ctx": "8192",
-         "gpu": False, "vllm_model": "x/y", "vllm_parser": "hermes", "backend": "vllm",
+         "accel": "cpu", "chat_ngl": 0, "embed_ngl": 0, "vllm_model": "x/y",
+         "vllm_parser": "hermes", "backend": "vllm",
          "sandbox": "docker"}
     env = ops.render_env(a)
-    assert "CHAT_NGL=0" in env and "LOCALCODE_GPU=0" in env and "SEARXNG_SECRET=" in env
+    assert "CHAT_NGL=0" in env and "LOCALCODE_ACCEL=cpu" in env and "SEARXNG_SECRET=" in env
     p = tmp_path / "d" / ".env"
     ops.write_private(p, env)
     assert oct(os.stat(p).st_mode & 0o777) == "0o600"

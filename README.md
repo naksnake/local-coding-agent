@@ -55,7 +55,12 @@ uv run localcode doctor     # 檢查 Docker、服務、tool calling、ripgrep、
 - Docker 不可用時 bash 會明確報錯,**不會**降級為 host。`sandbox.mode = "host"` 只能寫在使用者層級設定,
   啟動時需額外確認(`-p` 需 `--allow-host`),並套用危險指令黑名單。
 - `deploy/compose.yaml` 的 profiles:`llamacpp`(chat 含 `--jinja`、embedding 含 `--embeddings`)、`vllm`、`search`;
-  所有埠只綁 127.0.0.1。NVIDIA GPU 由 `compose.gpu.yaml` 覆蓋(`init` 選 GPU 時 `up` 自動加上)。
+  所有埠只綁 127.0.0.1。NVIDIA 由 `compose.gpu.yaml`、AMD 由 `compose.vulkan.yaml` 覆蓋(依 `init` 的偵測結果自動加上)。
+
+## 硬體偵測與自動設定
+`localcode hw` 偵測 NVIDIA / AMD / Apple 硬體並顯示建議(加速方式、模型、量化、context、GPU offload);
+`localcode init` 套用,`localcode init --yes --models` 全自動。NVIDIA 用 CUDA 映像,AMD(獨顯與內顯)用 Vulkan 映像
+(`deploy/compose.vulkan.yaml`),Apple 則在主機執行 llama-server。規則見 [SETUP.md](SETUP.md)。
 
 ## 模型管理(S3)
 ```bash
