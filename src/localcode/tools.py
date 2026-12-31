@@ -31,6 +31,8 @@ class Ctx:
     on_write: list = field(default_factory=list)  # callbacks(path) after a successful write
     sandbox: object = None  # localcode.sandbox.Sandbox; created lazily from cfg
     net: NetState | None = None  # web mode / approvals / taint
+    index: object = None  # localcode.rag.Index
+    indexer: object = None  # localcode.rag.BackgroundIndexer
 
     def __post_init__(self):
         if self.net is None:
@@ -340,6 +342,29 @@ class Bash(Tool):
         return ctx.get_sandbox().run(a["command"], timeout)
 
 
+class CodebaseSearch(Tool):
+    name = "codebase_search"
+    description = ("Semantic + keyword search over the indexed project. Use for questions like "
+                   "'where is X handled'; use grep for exact strings.")
+    properties = {"query": _prop("string", "What to look for (natural language or identifiers)"),
+                  "top_k": _prop("integer", "Number of results (default 6, max 20)"),
+                  "path_glob": _prop("string", "Restrict to paths like 'src/**/*.py'")}
+    required = ["query"]
+
+    def run(self, a, ctx):
+        from .rag import RagError
+
+        if ctx.index is None:
+            raise ToolError("codebase index is not available; use grep / glob")
+        try:
+            out = ctx.index.search(a["query"], a.get("top_k") or 6, a.get("path_glob"))
+        except RagError as e:
+            raise ToolError(str(e)) from None
+        if ctx.indexer is not None and ctx.indexer.busy():
+            out = "(索引更新中,結果可能不完整)\n" + out
+        return out
+
+
 class TodoWrite(Tool):
     name = "todo_write"
     kind = "meta"
@@ -362,5 +387,5 @@ class TodoWrite(Tool):
 
 
 def default_tools() -> dict[str, Tool]:
-    ts = [ReadFile(), WriteFile(), EditFile(), ListDir(), Glob(), Grep(), Bash(), TodoWrite()]
+    ts = [ReadFile(), WriteFile(), EditFile(), ListDir(), Glob(), Grep(), Bash(), CodebaseSearch(), TodoWrite()]
     return {t.name: t for t in ts}

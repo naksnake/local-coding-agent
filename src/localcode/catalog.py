@@ -33,6 +33,8 @@ class Entry(BaseModel):
     tool_calling: bool = False
     vllm_tool_parser: str = ""
     pooling: str = "mean"
+    query_prefix: str = ""  # embedding models that expect task prefixes
+    document_prefix: str = ""
     quants: dict[str, Quant] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
 

@@ -20,7 +20,7 @@ services:
     image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
     # --jinja is required for tool calling
     command: ["-m", "/models/${CHAT_MODEL_FILE:-chat.gguf}", "--jinja", "-c", "${CHAT_CTX:-16384}",
-              "-ngl", "${CHAT_NGL:-99}", "--host", "0.0.0.0", "--port", "8080"]
+              "-ngl", "${CHAT_NGL:-99}", "--parallel", "1", "--host", "0.0.0.0", "--port", "8080"]
     ports:
       - "127.0.0.1:${CHAT_PORT:-8080}:8080"
 
@@ -30,6 +30,8 @@ services:
     image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
     command: ["-m", "/models/${EMBED_MODEL_FILE:-embed.gguf}", "--embeddings", "--pooling",
               "${EMBED_POOLING:-mean}", "-c", "${EMBED_CTX:-2048}", "-ngl", "${EMBED_NGL:-99}",
+              # pooled embeddings need the whole input in one (u)batch
+              "-b", "${EMBED_CTX:-2048}", "-ub", "${EMBED_CTX:-2048}", "--parallel", "1",
               "--host", "0.0.0.0", "--port", "8080"]
     ports:
       - "127.0.0.1:${EMBED_PORT:-8081}:8080"

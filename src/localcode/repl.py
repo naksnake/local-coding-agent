@@ -20,6 +20,7 @@ HELP = """\
 /clear         清除對話並開新 session
 /mode [m]      顯示或切換模式 (ask | auto-edit | plan)
 /tokens        顯示目前 context 估計用量
+/index [動作]  建立 / 更新程式碼索引(背景執行);status | rebuild
 /compact       用模型摘要壓縮對話
 /model [id]    顯示或切換模型(同 `localcode model use`)
 /net [m]       顯示或切換聯網模式 (off | ask | allowlist)
@@ -137,6 +138,15 @@ def run_repl(agent: Agent, cfg: Config, console: Console,
                 if arg.strip() in ("ask", "auto-edit", "plan"):
                     agent.perms.mode = arg.strip()
                 console.print(f"mode: {agent.perms.mode}")
+            elif cmd == "/index":
+                idx, worker = agent.ctx.index, agent.ctx.indexer
+                if arg.strip() == "status":
+                    console.print(idx.status() + (",更新中" if worker.busy() else "")
+                                  + (f";上次:{worker.message}" if worker.message else ""),
+                                  markup=False)
+                else:
+                    worker.submit(rebuild=arg.strip() == "rebuild")
+                    console.print("已在背景開始索引,/index status 查看進度。")
             elif cmd == "/net":
                 if arg.strip() in ("off", "ask", "allowlist"):
                     agent.set_net_mode(arg.strip())

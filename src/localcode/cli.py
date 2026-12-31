@@ -22,6 +22,7 @@ from .llm import OpenAICompatClient
 from .models import LABEL, ModelError, ModelManager, recommend
 from .models import search as catalog_search
 from .permissions import Permissions
+from .rag import BackgroundIndexer, Index, RagError
 from .repl import RichUi, handle_result, make_confirm, run_repl
 from .sandbox import make_sandbox
 from .session import Session
@@ -112,13 +113,21 @@ def main(
     confirm = make_confirm(out_console) if interactive else None
     perms = Permissions(cfg.mode, confirm, auto_bash=allow_bash)
     cctx.net.confirm = confirm
-    agent = Agent(cfg, OpenAICompatClient(cfg), cctx, tools, perms, ui, session,
-                  messages)
+    client = OpenAICompatClient(cfg)
+    cctx.index = Index(root, cfg, client)
+    cctx.indexer = BackgroundIndexer(cctx.index)
+    cctx.on_write.append(cctx.indexer.notify_write)
+    if cfg.rag.auto_update and cctx.index.exists():
+        cctx.indexer.submit()  # pick up changes made outside localcode
+    agent = Agent(cfg, client, cctx, tools, perms, ui, session, messages)
     if interactive:
         if messages:
             console.print(f"[dim]已接續 session {session.id}({len(messages)} 則訊息)[/]")
-        raise typer.Exit(run_repl(agent, cfg, out_console, lambda: Session.new(root)))
+        code = run_repl(agent, cfg, out_console, lambda: Session.new(root))
+        cctx.indexer.stop()
+        raise typer.Exit(code)
     res = agent.run_turn(prompt)
+    cctx.indexer.wait()  # finish refreshing files this run wrote
     sys.stdout.write("\n")
     handle_result(res, out_console)
     raise typer.Exit(EXIT.get(res.status, 1))
@@ -325,3 +334,27 @@ def model_wizard(cfg: Config) -> None:
             typer.echo(m.use(mid, hw=hw))
         except ModelError as e:
             typer.echo(f"錯誤:{e}", err=True)
+
+
+@app.command("index")
+def index_cmd(rebuild: bool = typer.Option(False, "--rebuild", help="丟棄現有索引重新建立"),
+              status: bool = typer.Option(False, "--status", help="只顯示索引狀態"),
+              root: Path = typer.Option(Path("."), "--root", help="專案根目錄")):
+    """建立 / 更新本機程式碼索引(.localcode/index.db),可中斷後續傳。"""
+    root = root.expanduser().resolve()
+    try:
+        cfg = load_config(root)
+        idx = Index(root, cfg, OpenAICompatClient(cfg))
+        if status:
+            typer.echo(idx.status())
+            return
+        typer.echo(str(idx.update(rebuild=rebuild, say=typer.echo)))
+    except (ValidationError, ValueError) as e:
+        typer.echo(f"設定錯誤:{e}", err=True)
+        raise typer.Exit(2) from None
+    except KeyboardInterrupt:
+        typer.echo("已中斷;再次執行即可續傳。", err=True)
+        raise typer.Exit(130) from None
+    except (RagError, OSError) as e:
+        typer.echo(f"錯誤:{e}", err=True)
+        raise typer.Exit(1) from None

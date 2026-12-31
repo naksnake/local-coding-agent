@@ -14,7 +14,8 @@ Permission mode: {mode}{plan_note}
 Rules:
 - Use tools to inspect the project before answering; never invent file contents.
 - Always read_file before editing. Prefer edit_file (exact, unique match) over write_file.
-- Use grep for exact strings, glob/list_dir to explore. Keep tool calls minimal.
+- Semantic questions ("where is X handled?"): codebase_search. Exact strings: grep.
+  Explore with glob / list_dir. Keep tool calls minimal.
 - All paths are relative to the project root. Files like .env and private keys are blocked.
 - If a tool returns an error, fix the call and retry; do not repeat the same failing call.
 - Be concise. Reply in the user's language.

@@ -20,7 +20,7 @@ uv run localcode --resume              # 接續此專案最近 session
 ```
 Exit code:0 成功、1 執行/連線錯誤、2 設定或用法錯誤、3 代理中止(步數/迴圈/無效呼叫)、130 中斷。
 
-REPL 指令:`/help /clear /mode /net /model /tokens /compact /exit`。行尾 `\` 或 Alt+Enter 換行。
+REPL 指令:`/help /clear /mode /net /model /index /tokens /compact /exit`。行尾 `\` 或 Alt+Enter 換行。
 
 ## Docker 沙盒與服務(S2)
 ```bash
@@ -74,6 +74,18 @@ searxng_url = "http://127.0.0.1:8888"
   抓取非你親自輸入的 URL 也要再確認,直到 `/clear`(`--resume`、`/compact` 後仍保持)。
 - `~/.localcode/net.log` 只記時間、網域、狀態碼。
 - `-p` 模式無法詢問:`ask` 模式的聯網一律拒絕;用 `LOCALCODE_NET_MODE=allowlist` 搭配 `allowed_domains`。
+
+## 程式碼索引 / RAG(S5)
+```bash
+localcode index              # 建立 / 增量更新 .localcode/index.db(可 Ctrl+C 中斷後續傳)
+localcode index --rebuild    # 換 embedding 模型後重建;--status 看狀態
+```
+REPL:`/index`(背景執行)、`/index status`、`/index rebuild`。模型透過 `codebase_search` 工具查詢
+(向量 + SQLite FTS5 BM25,RRF 融合);精確字串仍用 `grep`。
+- 遵守 `.gitignore`(需 ripgrep 或 git);跳過敏感檔、symlink、二進位、>1MB、lockfile、`node_modules`。
+- 建立過索引後,`write_file` / `edit_file` 會自動更新該檔;啟動時背景補抓外部修改。
+- 只送往本機或 `allowed_hosts` 內的 embedding 端點。結果內容一律從磁碟重讀。
+- nomic 等需要前綴的模型,經 `model use` 啟用時自動套用;否則可設 `[rag] query_prefix / document_prefix`。
 
 ## 權限
 - 唯讀工具自動允許;`write_file` / `edit_file` / `bash` 詢問 `[y/n/always]`(寫入前顯示 diff)。

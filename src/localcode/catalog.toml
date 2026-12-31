@@ -74,6 +74,8 @@ kv_heads = 12
 head_dim = 64
 context = 2048
 pooling = "mean"
+query_prefix = "search_query: "
+document_prefix = "search_document: "
 tags = ["embedding"]
 [model.quants.Q8_0]
 files = ["nomic-embed-text-v1.5.Q8_0.gguf"]
@@ -90,6 +92,7 @@ kv_heads = 8
 head_dim = 128
 context = 2048
 pooling = "last"
+query_prefix = "Instruct: Given a code search query, retrieve relevant code\nQuery: "
 tags = ["embedding", "multilingual"]
 [model.quants.Q8_0]
 files = ["Qwen3-Embedding-0.6B-Q8_0.gguf"]

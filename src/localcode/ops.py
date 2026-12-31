@@ -180,6 +180,8 @@ def run_doctor(cfg: Config, client: LLMClient, runner: Runner = default_runner) 
                          "建議改回 docker"))
     res += check_tool_calling(cfg, client)
     res.append(check_embedding(client))
+    if not (Path.cwd() / ".localcode" / "index.db").is_file():
+        res.append(Check("程式碼索引", "warn", "尚未建立", "需要語意搜尋時執行 localcode index"))
     if cfg.network.mode != "off":
         res.append(check_searxng(cfg))
     res += check_tools()

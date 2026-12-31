@@ -51,6 +51,15 @@ class NetworkCfg(BaseModel):
     max_redirects: int = Field(5, ge=0, le=5)
 
 
+class RagCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chunk_lines: int = Field(60, ge=10, le=300)
+    overlap: int = Field(10, ge=0, le=50)
+    auto_update: bool = True
+    query_prefix: str = ""  # default: from the catalog entry of the active embedding model
+    document_prefix: str = ""
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     backend: Literal["llama.cpp", "vllm"] = "llama.cpp"
@@ -67,6 +76,7 @@ class Config(BaseModel):
     sandbox: SandboxCfg = SandboxCfg()
     models: ModelsCfg = ModelsCfg()
     network: NetworkCfg = NetworkCfg()
+    rag: RagCfg = RagCfg()
     chat: Endpoint = Endpoint(base_url="http://127.0.0.1:8080/v1")
     embedding: Endpoint = Endpoint(base_url="http://127.0.0.1:8081/v1", model="embed")
 
