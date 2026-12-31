@@ -1,0 +1,12 @@
+# GPU override for llama.cpp (NVIDIA).  `localcode up` adds it when LOCALCODE_GPU=1 in deploy/.env.
+services:
+  llamacpp-chat:
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}
+    deploy: &gpu
+      resources:
+        reservations:
+          devices:
+            - {driver: nvidia, count: all, capabilities: [gpu]}
+  llamacpp-embed:
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}
+    deploy: *gpu

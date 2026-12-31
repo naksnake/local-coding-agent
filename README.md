@@ -22,6 +22,21 @@ Exit code:0 成功、1 執行/連線錯誤、2 設定或用法錯誤、3 代理�
 
 REPL 指令:`/help /clear /mode /tokens /compact /exit`。行尾 `\` 或 Alt+Enter 換行。
 
+## Docker 沙盒與服務(S2)
+```bash
+docker build -t localcode-sandbox deploy/sandbox   # 沙盒映像(python/node/git/ripgrep)
+uv run localcode init       # 互動精靈:產生 ~/.localcode/config.toml 與 deploy/.env
+uv run localcode up         # 啟動推論服務(--search 另啟 SearXNG);down 停止
+uv run localcode doctor     # 檢查 Docker、服務、tool calling、ripgrep、git 並給修復建議
+```
+- `bash` 預設在拋棄式容器內執行:專案掛到 /workspace、非 root、`--cap-drop=ALL`、`no-new-privileges`、
+  `--network none`、唯讀根檔案系統、CPU/記憶體/PID 限制、timeout、輸出截斷;容器於 session 內重用。
+- `.git` 與 `.localcode` 以唯讀掛載(防容器內程式改寫 git hook),因此容器內無法 `git commit`。
+- Docker 不可用時 bash 會明確報錯,**不會**降級為 host。`sandbox.mode = "host"` 只能寫在使用者層級設定,
+  啟動時需額外確認(`-p` 需 `--allow-host`),並套用危險指令黑名單。
+- `deploy/compose.yaml` 的 profiles:`llamacpp`(chat 含 `--jinja`、embedding 含 `--embeddings`)、`vllm`、`search`;
+  所有埠只綁 127.0.0.1。NVIDIA GPU 由 `compose.gpu.yaml` 覆蓋(`init` 選 GPU 時 `up` 自動加上)。
+
 ## 權限
 - 唯讀工具自動允許;`write_file` / `edit_file` / `bash` 詢問 `[y/n/always]`(寫入前顯示 diff)。
 - 模式:`ask`(預設)、`auto-edit`(自動允許檔案寫入,bash 仍詢問)、`plan`(禁止寫入與 bash)。
@@ -46,7 +61,7 @@ model = "embed"
 環境變數:`LOCALCODE_BACKEND/MODE/MAX_STEPS/TOOL_CALL_MODE/CHAT_BASE_URL/CHAT_MODEL/CHAT_API_KEY/EMBED_BASE_URL/EMBED_MODEL`、`LOCALCODE_HOME`。
 專案根目錄的 `LOCALCODE.md` 會加入 system prompt。
 
-## 已知限制(S1)
-- bash 目前直接在本機執行(僅環境變數過濾 + 敏感檔字串檢查,**非沙盒**);Docker 沙盒在 S2。
-- 敏感檔檢查對 bash 只是盡力而為,可被 shell 技巧繞過;請勿在不信任的專案用 `--allow-bash`。
+## 已知限制
+- 容器掛載專案目錄為可寫:容器內程式能改寫專案檔案(`.git`/`.localcode` 除外)。
+- 敏感檔檢查對 bash 只是盡力而為;專案內的 `.env` 仍會被掛進容器(容器無網路,但指令可讀)。host 模式黑名單同樣可被繞過。
 - 不支援 Windows;`/compact` 品質取決於模型。

@@ -1,0 +1,77 @@
+# localcode services.  All ports bind to 127.0.0.1 only.
+# Usage (via CLI): localcode up / localcode down.  Variables come from deploy/.env (localcode init).
+name: localcode
+
+x-llama: &llama
+  restart: unless-stopped
+  volumes:
+    - ${MODELS_DIR:-./models}:/models:ro
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+    interval: 10s
+    timeout: 5s
+    retries: 30
+    start_period: 30s
+
+services:
+  llamacpp-chat:
+    <<: *llama
+    profiles: [llamacpp]
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    # --jinja is required for tool calling
+    command: ["-m", "/models/${CHAT_MODEL_FILE:-chat.gguf}", "--jinja", "-c", "${CHAT_CTX:-16384}",
+              "-ngl", "${CHAT_NGL:-99}", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:${CHAT_PORT:-8080}:8080"
+
+  llamacpp-embed:
+    <<: *llama
+    profiles: [llamacpp]
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    command: ["-m", "/models/${EMBED_MODEL_FILE:-embed.gguf}", "--embeddings", "--pooling",
+              "${EMBED_POOLING:-mean}", "-c", "${EMBED_CTX:-2048}", "-ngl", "${EMBED_NGL:-99}",
+              "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:${EMBED_PORT:-8081}:8080"
+
+  vllm:
+    profiles: [vllm]
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    restart: unless-stopped
+    # trust_remote_code stays at its default (false)
+    command: ["--model", "${VLLM_MODEL:-Qwen/Qwen2.5-Coder-7B-Instruct}",
+              "--served-model-name", "${VLLM_SERVED_NAME:-local}",
+              "--enable-auto-tool-choice", "--tool-call-parser", "${VLLM_TOOL_PARSER:-hermes}",
+              "--max-model-len", "${CHAT_CTX:-16384}", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:${CHAT_PORT:-8080}:8080"
+    volumes:
+      - ${HF_CACHE_DIR:-./hf-cache}:/root/.cache/huggingface
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - {driver: nvidia, count: all, capabilities: [gpu]}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 60
+      start_period: 120s
+
+  searxng:
+    profiles: [search]
+    image: ${SEARXNG_IMAGE:-searxng/searxng:latest}
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-run-localcode-init}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT:-8888}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 10

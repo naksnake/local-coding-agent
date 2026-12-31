@@ -25,6 +25,15 @@ class Endpoint(BaseModel):
     max_retries: int = Field(2, ge=0, le=10)
 
 
+class SandboxCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["docker", "host"] = "docker"
+    image: str = "localcode-sandbox:latest"
+    memory: str = "1g"
+    cpus: float = Field(1.0, gt=0, le=64)
+    pids: int = Field(256, ge=16, le=8192)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     backend: Literal["llama.cpp", "vllm"] = "llama.cpp"
@@ -37,6 +46,8 @@ class Config(BaseModel):
     bash_timeout: int = Field(120, ge=1, le=3600)
     context_tokens: int = 8192  # used only for /tokens display
     allowed_hosts: list[str] = Field(default_factory=list)  # extra non-local inference hosts
+    deploy_dir: str = ""  # compose dir; default: <repo>/deploy or ~/.localcode/deploy
+    sandbox: SandboxCfg = SandboxCfg()
     chat: Endpoint = Endpoint(base_url="http://127.0.0.1:8080/v1")
     embedding: Endpoint = Endpoint(base_url="http://127.0.0.1:8081/v1", model="embed")
 
@@ -46,6 +57,7 @@ ENV_MAP = {
     "LOCALCODE_MODE": ("mode",),
     "LOCALCODE_MAX_STEPS": ("max_steps",),
     "LOCALCODE_TOOL_CALL_MODE": ("tool_call_mode",),
+    "LOCALCODE_SANDBOX_MODE": ("sandbox", "mode"),
     "LOCALCODE_CHAT_BASE_URL": ("chat", "base_url"),
     "LOCALCODE_CHAT_MODEL": ("chat", "model"),
     "LOCALCODE_CHAT_API_KEY": ("chat", "api_key"),
@@ -74,6 +86,8 @@ def load_config(root: Path, env: dict[str, str] | None = None) -> Config:
     proj = _read(root / ".localcode" / "config.toml")
     # A repo must not be able to whitelist inference hosts for itself.
     proj.pop("allowed_hosts", None)
+    proj.pop("sandbox", None)  # a repo must not weaken or redirect its own sandbox
+    proj.pop("deploy_dir", None)
     data = _merge(user, proj)
     for var, path in ENV_MAP.items():
         if var in env and env[var] != "":

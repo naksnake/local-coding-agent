@@ -6,6 +6,7 @@ Exit codes: 0 ok, 1 runtime/LLM error, 2 usage/config error, 3 agent aborted
 
 from __future__ import annotations
 
+import atexit
 import sys
 from pathlib import Path
 
@@ -13,11 +14,13 @@ import typer
 from pydantic import ValidationError
 from rich.console import Console
 
+from . import ops
 from .agent import Agent
-from .config import Config, is_local_endpoint, load_config
+from .config import Config, home_dir, is_local_endpoint, load_config
 from .llm import OpenAICompatClient
 from .permissions import Permissions
 from .repl import RichUi, handle_result, make_confirm, run_repl
+from .sandbox import make_sandbox
 from .session import Session
 from .tools import Ctx, default_tools
 
@@ -49,6 +52,8 @@ def main(
     allow_bash: bool = typer.Option(False, "--allow-bash",
                                     help="-p 模式下不詢問直接允許 bash(請自行承擔風險)"),
     root: Path = typer.Option(Path("."), "--root", help="專案根目錄"),
+    allow_host: bool = typer.Option(False, "--allow-host",
+                                    help="-p 模式下確認使用 sandbox.mode=host(無容器隔離)"),
 ):
     if ctx.invoked_subcommand:
         return
@@ -80,11 +85,27 @@ def main(
     session = session or Session.new(root)
 
     tools = default_tools()
+    cctx = Ctx(root, cfg)
+    if cfg.sandbox.mode == "host":
+        console.print("[yellow]警告:sandbox.mode=host,bash 將直接在本機執行(無容器隔離),"
+                      "僅套用危險指令黑名單。[/]")
+        ok = allow_host or (interactive and input("確認以 host 模式執行 bash? [y/N] ")
+                            .strip().lower() == "y")
+        if not ok:
+            console.print("[red]未確認 host 模式;請改用 docker 沙盒或加 --allow-host。[/]")
+            raise typer.Exit(2)
+        cctx.sandbox = make_sandbox(cfg, root, host_confirmed=True)
+    else:
+        cctx.sandbox = make_sandbox(cfg, root)
+        if not cctx.sandbox.available():
+            console.print("[yellow]警告:Docker 不可用,bash 工具將無法執行"
+                          "(不會降級為 host)。執行 `localcode doctor` 檢查。[/]")
+    atexit.register(cctx.sandbox.close)
     out_console = Console(stderr=True)
     ui = RichUi(out_console, quiet_tools=not interactive)
     perms = Permissions(cfg.mode, make_confirm(out_console) if interactive else None,
                         auto_bash=allow_bash)
-    agent = Agent(cfg, OpenAICompatClient(cfg), Ctx(root, cfg), tools, perms, ui, session,
+    agent = Agent(cfg, OpenAICompatClient(cfg), cctx, tools, perms, ui, session,
                   messages)
     if interactive:
         if messages:
@@ -94,3 +115,72 @@ def main(
     sys.stdout.write("\n")
     handle_result(res, out_console)
     raise typer.Exit(EXIT.get(res.status, 1))
+
+
+def _cfg_or_exit() -> Config:
+    try:
+        return load_config(Path.cwd())
+    except (ValidationError, ValueError, OSError) as e:
+        typer.echo(f"設定錯誤:{e}", err=True)
+        raise typer.Exit(2) from None
+
+
+@app.command()
+def init(yes: bool = typer.Option(False, "--yes", "-y", help="全部採用預設值")):
+    """互動精靈:產生 ~/.localcode/config.toml 與 deploy/.env。"""
+    d = ops.deploy_dir(Config())
+    envp, cfgp = d / ".env", home_dir() / "config.toml"
+    if (envp.exists() or cfgp.exists()) and not yes and not typer.confirm(
+            "設定檔已存在,要覆寫嗎?", default=False):
+        raise typer.Exit(0)
+
+    def ask(label, default):
+        return default if yes else typer.prompt(label, default=default)
+
+    backend = ask("推論後端 (llama.cpp / vllm)", "llama.cpp")
+    if backend not in ("llama.cpp", "vllm"):
+        typer.echo("後端只能是 llama.cpp 或 vllm", err=True)
+        raise typer.Exit(2)
+    a = {
+        "backend": backend,
+        "gpu": False if yes else typer.confirm("使用 NVIDIA GPU?", default=True),
+        "models_dir": ask("模型目錄 (放 .gguf)", str(home_dir() / "models")),
+        "chat_file": ask("chat 模型檔名 (.gguf)", "chat.gguf"),
+        "embed_file": ask("embedding 模型檔名 (.gguf)", "embed.gguf"),
+        "vllm_model": ask("vLLM 模型 (HF repo)", "Qwen/Qwen2.5-Coder-7B-Instruct"),
+        "vllm_parser": ask("vLLM --tool-call-parser", "hermes"),
+        "ctx": ask("context 長度", "16384"),
+        "sandbox": ask("bash 沙盒 (docker / host)", "docker"),
+    }
+    if a["sandbox"] not in ("docker", "host"):
+        typer.echo("沙盒只能是 docker 或 host", err=True)
+        raise typer.Exit(2)
+    ops.write_private(envp, ops.render_env(a))
+    ops.write_private(cfgp, ops.render_config(a))
+    typer.echo(f"已寫入 {cfgp} 與 {envp}。下一步:docker build -t localcode-sandbox "
+               f"{d / 'sandbox'};localcode up;localcode doctor")
+
+
+@app.command()
+def up(search: bool = typer.Option(False, "--search", help="同時啟動 SearXNG")):
+    """啟動推論服務(docker compose,只綁 127.0.0.1)。"""
+    rc, out = ops.compose_up(_cfg_or_exit(), search)
+    typer.echo(out)
+    raise typer.Exit(0 if rc == 0 else 1)
+
+
+@app.command()
+def down():
+    """停止所有 localcode 服務。"""
+    rc, out = ops.compose_down(_cfg_or_exit())
+    typer.echo(out)
+    raise typer.Exit(0 if rc == 0 else 1)
+
+
+@app.command()
+def doctor():
+    """檢查 Docker、服務、tool calling、ripgrep、git,並給修復建議。"""
+    cfg = _cfg_or_exit()
+    checks = ops.run_doctor(cfg, OpenAICompatClient(cfg))
+    typer.echo(ops.format_checks(checks))
+    raise typer.Exit(1 if any(c.status == "fail" for c in checks) else 0)

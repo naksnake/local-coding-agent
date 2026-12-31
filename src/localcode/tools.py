@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +28,13 @@ class Ctx:
     cfg: Config
     todos: list[dict] = field(default_factory=list)
     on_write: list = field(default_factory=list)  # callbacks(path) after a successful write
+    sandbox: object = None  # localcode.sandbox.Sandbox; created lazily from cfg
+
+    def get_sandbox(self):
+        if self.sandbox is None:
+            from .sandbox import make_sandbox
+            self.sandbox = make_sandbox(self.cfg, self.root)
+        return self.sandbox
 
     def path(self, raw: str, *, must_exist: bool = False) -> Path:
         try:
@@ -297,44 +303,29 @@ class Grep(Tool):
         return out
 
 
-_SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
-
-
 class Bash(Tool):
     name = "bash"
     kind = "exec"
-    description = "Run a shell command in the project root. Output is truncated; has a timeout."
+    description = ("Run a shell command in the project root (inside an isolated container with no "
+                   "network by default). Output is truncated; has a timeout.")
     properties = {"command": _prop("string", "Command to run"),
                   "timeout": _prop("integer", "Timeout in seconds")}
     required = ["command"]
 
     def preview(self, a, ctx):
-        self._check(a["command"])
+        self._check(a["command"], ctx)
         return f"$ {a['command']}"
 
     @staticmethod
-    def _check(cmd: str):
+    def _check(cmd: str, ctx: Ctx):
         if SENSITIVE_CMD_RE.search(cmd):
             raise ToolError("command references a sensitive file (.env / keys / ~/.ssh): blocked")
+        ctx.get_sandbox().check(cmd)
 
     def run(self, a, ctx):
-        self._check(a["command"])
+        self._check(a["command"], ctx)
         timeout = min(a.get("timeout") or ctx.cfg.bash_timeout, 3600)
-        env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
-        p = subprocess.Popen(["bash", "-c", a["command"]], cwd=ctx.root, env=env,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, errors="replace",
-                             start_new_session=True)
-        try:
-            out, _ = p.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            out, _ = p.communicate()
-            return truncate(out or "") + f"\n[timed out after {timeout}s]"
-        except KeyboardInterrupt:
-            os.killpg(p.pid, signal.SIGKILL)
-            raise
-        return truncate(out or "") + f"\n[exit code {p.returncode}]"
+        return ctx.get_sandbox().run(a["command"], timeout)
 
 
 class TodoWrite(Tool):
