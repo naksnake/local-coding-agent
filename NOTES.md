@@ -1,11 +1,9 @@
 # NOTES(進度)
 ## 已完成(S1–S5 全部)
 - S1 核心、S2 沙盒與一鍵啟動、S3 模型管理、S4 聯網、S5 索引/codebase_search;功能清單見 README。
-- 完善:串流錯誤回報、指令輸出上限、沙盒遮蔽敏感檔且不以 root 執行、自動放行也顯示 diff、
-  context 警告、up 依模型檔選服務並即時顯示進度、init 寫入 models.dir/context_tokens。
+- 完善與審查:錯誤回報、輸出上限、沙盒遮蔽敏感檔、context 警告與 token 校正、純 JSON 工具呼叫(Qwen)。
 - WebUI:`localcode web`(webui.py + static/,無新依賴);CLI 與 WebUI 共用 runtime.py 組裝。
-- Git:gitrepo.py(主機端固定指令、hooks 關閉、拒絕可執行的 repo 設定)、變更面板提交/推送;安裝指南 SETUP.md。
-- 第二輪審查:辨識純 JSON 工具呼叫(Qwen)、依伺服器回報校正 token 估算、提交前密鑰警告、Git 呼叫次數。
+- Git:gitrepo.py(主機端固定指令、hooks 關閉、提交前密鑰警告)、變更面板提交/推送;安裝指南 SETUP.md。
 ## 未完成
 - 無規格內項目。刻意不做:tree-sitter、reranker、eval、bench、keyring、CI、Windows 等。
 ## 如何執行
