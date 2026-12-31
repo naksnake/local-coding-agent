@@ -38,6 +38,8 @@ def main(
     mode: str = typer.Option(None, "--mode", help="ask | auto-edit | plan"),
     allow_bash: bool = typer.Option(False, "--allow-bash",
                                     help="-p 模式下不詢問直接允許 bash(請自行承擔風險)"),
+    allow_commit: bool = typer.Option(False, "--allow-commit",
+                                      help="-p 模式下不詢問直接允許 git 提交與開分支"),
     root: Path = typer.Option(Path("."), "--root", help="專案根目錄"),
     allow_host: bool = typer.Option(False, "--allow-host",
                                     help="-p 模式下確認使用 sandbox.mode=host(無容器隔離)"),
@@ -58,7 +60,7 @@ def main(
     exit_on_signals()
     ui = RichUi(console, quiet_tools=not interactive)
     agent = build_agent(root, cfg, ui, make_confirm(console) if interactive else None, session,
-                        messages, auto_bash=allow_bash, show=ui.diff)
+                        messages, auto_bash=allow_bash, auto_commit=allow_commit, show=ui.diff)
     ctx_ = agent.ctx
     if cfg.sandbox.mode == "docker" and not ctx_.sandbox.available():
         console.print("[yellow]警告:Docker 不可用,bash 工具將無法執行"

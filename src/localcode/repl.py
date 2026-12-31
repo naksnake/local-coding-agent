@@ -13,12 +13,19 @@ from rich.syntax import Syntax
 
 from .agent import Agent, TurnResult, Ui
 from .config import Config, home_dir
+from .gitrepo import Git, GitError, format_status, git_tools
+from .llm import LLMError
 from .net import clean_ctrl, visible
 
 HELP = """\
 /help          顯示說明
 /clear         清除對話並開新 session
 /mode [m]      顯示或切換模式 (ask | auto-edit | plan)
+/git [init]    Git 狀態;init 建立 repository
+/diff [檔案]   顯示未提交的變更
+/commit [訊息] 提交變更(省略訊息則由模型產生,提交前會確認)
+/branch [名稱] 列出、切換或建立分支
+/push          推送目前分支(不會 force)
 /tokens        顯示目前 context 估計用量
 /index [動作]  建立 / 更新程式碼索引(背景執行);status | rebuild
 /compact       用模型摘要壓縮對話
@@ -116,6 +123,47 @@ def _prompt_session() -> PromptSession:
                          key_bindings=kb, prompt_continuation="… ")
 
 
+def git_command(agent: Agent, console: Console, cmd: str, arg: str) -> None:
+    git = Git(agent.ctx.root, agent.cfg)
+
+    def show(text: str) -> None:
+        console.print(visible(text), markup=False, highlight=False)
+
+    if cmd == "/git":
+        if arg == "init":
+            show(git.init())
+            agent.tools.update(git_tools())
+        else:
+            show(format_status(git.status(), git.log(5)))
+    elif cmd == "/diff":
+        text = git.diff([arg] if arg else None)
+        console.print(Syntax(visible(text), "diff", theme="ansi_dark") if text else "沒有變更。")
+    elif cmd == "/branch":
+        if arg:
+            show(f"目前分支:{git.switch(arg)}")
+            agent.ctx.indexer.submit() if agent.ctx.index.exists() else None
+        else:
+            current = git.status()["branch"]
+            show("\n".join(("* " if b == current else "  ") + b for b in git.branches()) or current)
+    elif cmd == "/commit":
+        paths = [f["path"] for f in git.status()["files"] if not f["sensitive"]]
+        if not paths:
+            raise GitError("沒有可提交的變更")
+        message = arg or git.suggest_message(agent.client, paths)
+        show(git.describe_commit(paths, message))
+        answer = input("提交? [y / n / 直接輸入新訊息] ").strip()
+        if answer.lower() in ("", "n", "no"):
+            show("已取消。")
+            return
+        show("已提交 " + git.commit(paths, message if answer.lower() in ("y", "yes") else answer))
+    elif cmd == "/push":
+        st, (_, url) = git.status(), git.remote()
+        if input(f"推送分支 {st['branch']} 到 {url}? [y/N] ").strip().lower() == "y":
+            show(git.push())
+            if link := git.compare_url():
+                show(f"建立 PR:{link}")
+
+
 def handle_result(res: TurnResult, console: Console) -> None:
     if res.status == "error":
         hint = ("context 可能已超過上限:/compact 或 /clear。" if "context" in res.text.lower()
@@ -155,6 +203,13 @@ def run_repl(agent: Agent, cfg: Config, console: Console,
                 if arg.strip() in ("ask", "auto-edit", "plan"):
                     agent.perms.mode = arg.strip()
                 console.print(f"mode: {agent.perms.mode}")
+            elif cmd in ("/git", "/diff", "/commit", "/branch", "/push"):
+                try:
+                    git_command(agent, console, cmd, arg.strip())
+                except (GitError, LLMError) as e:
+                    console.print(str(e), style="red", markup=False)
+                except (KeyboardInterrupt, EOFError):
+                    console.print("已取消。")
             elif cmd == "/index":
                 idx, worker = agent.ctx.index, agent.ctx.indexer
                 if arg.strip() == "status":

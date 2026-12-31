@@ -3,6 +3,8 @@
 本地版簡易 Claude Code:終端機 agentic coding assistant。推論只使用本地 **llama.cpp (llama-server)** 或 **vLLM**
 (OpenAI 相容 API),不支援 Ollama,無遙測、無自動更新檢查。
 
+**第一次使用請看 [安裝指南 SETUP.md](SETUP.md)。**
+
 ## 安裝
 ```bash
 uv sync            # 需要 Python 3.11+
@@ -31,7 +33,12 @@ uv run localcode web                # 在專案目錄執行,開啟印出的網�
 - 與終端機共用同一套權限、沙盒與 session;一次進行一件工作,多個分頁會同步。
 - 只綁 127.0.0.1,每次啟動產生新權杖;檢查 Host / Origin;嚴格 CSP,不載入任何外部資源。
   遠端使用請走 SSH tunnel:`ssh -L 8765:127.0.0.1:8765 <host>`。
-- 變更面板與還原只涵蓋寫檔工具,不含指令造成的改動;重啟後重新計算。
+- 還原只涵蓋寫檔工具在這次啟動後改過的檔案;非 Git 專案的變更面板同此限制。
+
+## Git
+模型工具:`git_status`、`git_diff`、`git_commit`、`git_branch`(後兩者每次都需確認)。推送只有你能做:
+網頁「變更」面板或 `/push`。終端機指令:`/git /diff /branch /commit /push`。`-p` 模式用 `--allow-commit` 放行提交。
+hooks 預設不執行;敏感檔不顯示、不提交。細節見 [SETUP.md](SETUP.md#git-的安全規則)。
 
 ## Docker 沙盒與服務(S2)
 ```bash
@@ -42,7 +49,7 @@ uv run localcode doctor     # 檢查 Docker、服務、tool calling、ripgrep、
 ```
 - `bash` 預設在拋棄式容器內執行:專案掛到 /workspace、非 root、`--cap-drop=ALL`、`no-new-privileges`、
   `--network none`、唯讀根檔案系統、CPU/記憶體/PID 限制、timeout、輸出截斷;容器於 session 內重用。
-- `.git` 與 `.localcode` 以唯讀掛載(防容器內程式改寫 git hook),因此容器內無法 `git commit`。
+- `.git` 與 `.localcode` 以唯讀掛載(防容器內程式改寫 git hook),因此容器內無法 `git commit`(請用 Git 功能提交)。
 - 專案內的敏感檔(`.env`、私鑰、`.aws/` 等)在容器內以空檔遮蔽;主機使用者是 root 時容器改用 uid 1000。
 - `up` 找不到 chat 模型檔會直接報錯;沒有 embedding 模型檔則略過該服務。
 - Docker 不可用時 bash 會明確報錯,**不會**降級為 host。`sandbox.mode = "host"` 只能寫在使用者層級設定,

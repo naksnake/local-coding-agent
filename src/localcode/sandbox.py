@@ -140,6 +140,9 @@ def build_run_args(name: str, root: Path, sb: SandboxCfg, uid: int, gid: int) ->
             "--pids-limit", str(sb.pids),
             "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,size=512m",
             "-e", "HOME=/tmp", "-e", "TERM=dumb",
+            # reading git state must work even if the mount's owner differs from the container uid
+            "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory",
+            "-e", "GIT_CONFIG_VALUE_0=*",
             "-v", f"{root}:/workspace:rw", "-w", "/workspace"]
     # Keep git hooks / local config out of reach of code that runs in the container.
     for ro in (".git", ".localcode"):

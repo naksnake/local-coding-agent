@@ -14,6 +14,7 @@ from rich.console import Console
 from . import ops
 from .agent import Agent, Ui
 from .config import Config, is_local_endpoint, load_config
+from .gitrepo import Git, git_tools
 from .llm import LLMClient, OpenAICompatClient
 from .permissions import Confirm, Permissions
 from .rag import BackgroundIndexer, Index
@@ -79,6 +80,7 @@ def pick_session(root: Path, resume: bool, session_id: str | None) -> tuple[Sess
 
 def build_agent(root: Path, cfg: Config, ui: Ui, confirm: Confirm | None, session: Session,
                 messages: list[dict], *, auto_bash: bool = False,
+                auto_commit: bool = False,
                 show: Callable[[str], None] | None = None, client: LLMClient | None = None,
                 runner: Runner = default_runner) -> Agent:
     """Wire everything together. `prepare` must have approved host mode already."""
@@ -88,7 +90,10 @@ def build_agent(root: Path, cfg: Config, ui: Ui, confirm: Confirm | None, sessio
     tools = default_tools()
     if cfg.network.mode != "off":
         tools.update(web_tools())
+    if Git(root, cfg).is_repo():
+        tools.update(git_tools())
     perms = Permissions(cfg.mode, confirm, auto_bash=auto_bash)
+    perms.auto_commit = auto_commit
     perms.show = show
     ctx.net.confirm = confirm
     raw = OpenAICompatClient(cfg)

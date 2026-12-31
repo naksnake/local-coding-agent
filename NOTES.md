@@ -4,6 +4,7 @@
 - 完善:串流錯誤回報、指令輸出上限、沙盒遮蔽敏感檔且不以 root 執行、自動放行也顯示 diff、
   context 警告、up 依模型檔選服務並即時顯示進度、init 寫入 models.dir/context_tokens。
 - WebUI:`localcode web`(webui.py + static/,無新依賴);CLI 與 WebUI 共用 runtime.py 組裝。
+- Git:gitrepo.py(主機端固定指令、hooks 關閉、拒絕可執行的 repo 設定)、變更面板提交/推送;安裝指南 SETUP.md。
 ## 未完成
 - 無規格內項目。刻意不做:tree-sitter、reranker、eval、bench、keyring、CI、Windows 等。
 ## 如何執行
@@ -18,7 +19,7 @@
 - 實測過(2026-12):compose config、真實 Docker 沙盒(用 python:3.12-slim)、TLS IP 綁定。
 
 ## 人工驗證清單(尚未用真實服務驗證)
-1. 沙盒映像:`docker build -t localcode-sandbox deploy/sandbox`
+1. 沙盒映像(開發環境擋 Debian 套件庫,build 未能驗證):`docker build -t localcode-sandbox deploy/sandbox`
 2. 下載與 hash:`uv run localcode model recommend`;`model pull qwen2.5-coder-7b`;`model pull nomic-embed-text-v1.5`
 3. llama.cpp:`uv run localcode init` → `model use <id>`(兩個模型)→ `up` → `doctor`(tool calling 應為 ✓)
 4. 回滾:`model use` 一個不支援 tools 的模型加 `--force`,確認自動回到前一個

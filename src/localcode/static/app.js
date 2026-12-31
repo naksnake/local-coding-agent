@@ -135,10 +135,11 @@ function onToken(t) {
   if (!frame) frame = requestAnimationFrame(() => { frame = 0; markdown(live, liveText); follow(); });
 }
 const NAMES = { read_file: "讀取", write_file: "寫入", edit_file: "編輯", list_dir: "列出目錄", glob: "找檔案",
-  grep: "搜尋文字", bash: "執行指令", codebase_search: "語意搜尋", todo_write: "待辦", web_search: "搜尋網路", web_fetch: "讀取網頁" };
+  grep: "搜尋文字", bash: "執行指令", codebase_search: "語意搜尋", todo_write: "待辦", web_search: "搜尋網路", web_fetch: "讀取網頁",
+  git_status: "Git 狀態", git_diff: "Git 差異", git_commit: "Git 提交", git_branch: "建立分支" };
 function toolCard(name, args) {
   const box = el("details", "tool running"), head = el("summary");
-  const main = args.command ?? args.path ?? args.pattern ?? args.query ?? args.url ?? "";
+  const main = args.command ?? args.path ?? args.pattern ?? args.query ?? args.url ?? args.message ?? args.name ?? args.commit ?? "";
   const extra = args.pattern && args.path ? ` (${args.path})` : "";
   head.append(el("b", "", NAMES[name] || name || "無效呼叫"), el("code", "", String(main) + extra), el("span", "", "執行中"));
   const body = el("div", "body");
@@ -172,8 +173,9 @@ let st = {}, busy = "";
 function setBusy(kind) {
   busy = kind;
   $("send").hidden = !!kind; $("stop").hidden = !kind || kind === "model";
-  $("status").textContent = { turn: "思考中…", compact: "壓縮對話中…", model: "切換模型中…" }[kind] || "";
+  $("status").textContent = { turn: "思考中…", compact: "壓縮對話中…", model: "切換模型中…", message: "產生提交訊息中…" }[kind] || "";
   for (const id of ["new", "model", "net"]) $(id).disabled = !!kind;
+  commitState();
 }
 function applyStatus(s) {
   st = { ...st, ...s };
@@ -196,22 +198,101 @@ function applyStatus(s) {
   todos.replaceChildren(...st.todos.map(t => el("div", t.status, ({ done: "✓ ", in_progress: "▸ " }[t.status] || "○ ") + t.content)));
   if (s.changes) showChanges(s.changes);
 }
-function showChanges(list) {
-  $("count").textContent = list.length;
-  const open = new Set([...document.querySelectorAll("#change-list details[open]")].map(d => d.dataset.path));
-  $("change-list").replaceChildren(...list.map(c => {
-    const d = el("details"), s = el("summary"), undo = el("button", "danger", "還原");
-    d.dataset.path = c.path; d.open = open.has(c.path) || list.length <= 3;
+const STATUS = { new: "新增", modified: "修改", deleted: "刪除", conflict: "衝突" };
+let git = { repo: false, files: [] };
+const skipped = new Set(); // files the user unticked
+const picked = () => git.files.filter(f => !f.sensitive && f.status !== "conflict" && !skipped.has(f.path)).map(f => f.path);
+function gitNote(text, bad = false) { $("git-note").textContent = text; $("git-note").classList.toggle("error", bad); }
+function changeRow(c, body, checkbox) {
+  const d = el("details"), s = el("summary");
+  d.dataset.path = c.path;
+  if (checkbox) {
+    const box = el("input"); box.type = "checkbox"; box.setAttribute("aria-label", "提交 " + c.path);
+    box.disabled = c.sensitive || c.status === "conflict"; box.checked = !box.disabled && !skipped.has(c.path);
+    box.onclick = e => e.stopPropagation();
+    box.onchange = () => { box.checked ? skipped.delete(c.path) : skipped.add(c.path); commitState(); };
+    s.append(box);
+  }
+  const name = el("b", "", "\u200e" + c.path); name.title = c.path;
+  s.append(name, el("small", "", c.sensitive ? "敏感檔,不提交" : STATUS[c.status]), el("ins", "", "+" + c.added), el("del", "", "−" + c.removed));
+  if (c.undo) {
+    const undo = el("button", "danger", "還原");
     undo.onclick = async e => {
       e.preventDefault();
-      if (confirm(`還原 ${c.path}?這會丟棄目前內容${c.status === "new" ? "並刪除這個新檔案" : ""}。`)) await act("revert", { path: c.path });
+      if (confirm(`還原 ${c.path} 到這次啟動前的內容?這會丟棄目前內容${c.status === "new" ? "並刪除這個新檔案" : ""}。`)) await act("revert", { path: c.path });
     };
-    s.append(el("b", "", c.path), el("ins", "", "+" + c.added), el("del", "", "−" + c.removed), undo);
-    d.append(s, diffView(c.diff));
-    return d;
-  }));
-  if (!list.length) $("change-list").append(el("p", "hint", "還沒有任何變更。"));
+    s.append(undo);
+  }
+  d.append(s);
+  d.addEventListener("toggle", () => { if (d.open && d.children.length === 1) body(d); });
+  return d;
 }
+function commitState() {
+  const n = picked().length;
+  $("do-commit").textContent = n ? `提交 ${n} 個檔案` : "提交";
+  $("do-commit").disabled = !n || !$("commit-msg").value.trim() || !!busy;
+  $("suggest").disabled = !n || !!busy;
+  for (const id of ["branch", "new-branch"]) $(id).disabled = !!busy;
+  $("push").disabled = !!busy || !git.remote || !git.log?.length || (!!git.upstream && !git.ahead);
+}
+async function showChanges(session) {
+  let g;
+  try { g = await api("git"); } catch { return; }
+  git = g;
+  const list = $("change-list"), open = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.path));
+  $("git-bar").hidden = $("commit").hidden = !g.repo || !!g.error;
+  $("history").hidden = !g.log?.length;
+  let rows;
+  if (g.repo && !g.error) {
+    rows = g.files.map(f => changeRow({ ...f }, async d => {
+      try {
+        const r = await api("git/diff?path=" + encodeURIComponent(f.path));
+        if (d.children.length > 1) return;
+        for (const w of r.warnings) d.append(el("p", "hint bad", "⚠ " + w));
+        d.append(diffView(r.diff));
+      } catch (e) { d.append(el("p", "hint", e.message)); }
+    }, true));
+    $("branch").replaceChildren(...[...new Set([g.branch, ...g.branches])].map(b => { const o = el("option", "", b); o.value = b; return o; }));
+    $("branch").value = g.branch;
+    $("push").textContent = g.ahead ? `推送 ↑${g.ahead}` : "推送";
+    $("push").title = g.remote || "尚未設定遠端";
+    if (g.behind) gitNote(`遠端有 ${g.behind} 個較新的提交,請先在終端機執行 git pull --rebase。`);
+    $("history").lastElementChild.replaceChildren(...g.log.map(c => { const r = el("div"); r.append(el("code", "", c.hash), c.subject); r.title = `${c.author} ${c.date}`; return r; }));
+  } else {
+    rows = session.map(c => changeRow({ ...c, undo: true }, d => d.append(diffView(c.diff)), false));
+    gitNote(g.error || "這個專案還沒有使用 Git;以下只列出寫檔工具這次的改動。", !!g.error);
+    if (!g.repo) {
+      const b = el("button", "", "建立 Git repository");
+      b.onclick = () => gitAct("init", {}, "建立 Git repository?缺少 .gitignore 時會一併建立。");
+      rows.push(b);
+    }
+  }
+  $("count").textContent = g.repo && !g.error ? g.files.length : session.length;
+  list.replaceChildren(...rows);
+  if (g.repo && !g.error && !g.files.length) list.append(el("p", "hint", "沒有未提交的變更。"));
+  for (const d of list.querySelectorAll("details")) if (open.has(d.dataset.path)) d.open = true;
+  commitState();
+}
+async function gitAct(what, body, ask) {
+  if (ask && !confirm(ask)) return null;
+  gitNote("處理中…");
+  try { const r = await api("git/" + what, body); gitNote(r.text || ""); return r; }
+  catch (e) { gitNote(e.message, true); return null; }
+}
+$("commit-msg").oninput = commitState;
+$("commit").onsubmit = async e => {
+  e.preventDefault();
+  if (await gitAct("commit", { paths: picked(), message: $("commit-msg").value })) { $("commit-msg").value = ""; skipped.clear(); }
+};
+$("suggest").onclick = async () => { if (await gitAct("message", { paths: picked() })) { gitNote("產生訊息中…"); setBusy("message"); } };
+$("branch").onchange = () => gitAct("branch", { name: $("branch").value }).then(r => { if (!r) refresh(); });
+$("new-branch").onclick = () => { const name = prompt("新分支名稱(從目前提交建立)", "feature/"); if (name) gitAct("branch", { name: name.trim() }); };
+$("push").onclick = async () => {
+  const r = await gitAct("push", {}, `推送分支 ${git.branch} 到\n${git.remote}?`);
+  if (!r) return;
+  const link = (await api("git")).compare;
+  if (/^https:\/\//.test(link)) { const a = el("a", "", "建立 Pull Request"); a.href = link; a.target = "_blank"; a.rel = "noopener noreferrer"; $("git-note").append("\n", a); }
+};
 let refreshTimer = 0;
 async function refresh() {
   clearTimeout(refreshTimer);
@@ -232,7 +313,7 @@ function showPrompt(p) {
   };
   btn("允許", "y", "primary"); btn("拒絕", "n", "danger");
   if (["bash", "write_file", "edit_file"].includes(p.title)) btn(name === "bash" ? "允許,同類指令不再詢問" : "允許,此工具不再詢問", "always", "");
-  box.replaceChildren(h, isDiff(p.detail) ? diffView(p.detail) : el("pre", "", p.detail), acts);
+  box.replaceChildren(h, isDiff(p.detail) || name === "git_commit" ? diffView(p.detail) : el("pre", "", p.detail), acts);
   $("status").textContent = "等待你的確認";
   follow();
 }
@@ -259,13 +340,14 @@ function onEvent(e) {
       showPrompt(e); break;
     case "permission_done": showPrompt(null); if (busy) setBusy(busy); break;
     case "status": refresh(); break;
+    case "commit_message": $("commit-msg").value = e.text; gitNote("請檢查訊息後再提交。"); break;
     case "done":
       endText(); showPrompt(null); setBusy("");
       for (const c of log.querySelectorAll(".tool.running")) stopCard(c);
       if (e.status === "interrupted") note("已停止", "warn");
-      else if (e.text) note(e.text, ["ok", "length"].includes(e.status) ? "" : "error");
+      else if (e.text && e.kind !== "message") note(e.text, ["ok", "length"].includes(e.status) ? "" : "error");
       if (e.status === "error" && e.kind === "turn" && !$("input").value) { $("input").value = lastSent; grow(); }
-      if (e.kind === "turn") loadSide(); else load();
+      if (e.kind === "turn") loadSide(); else if (e.kind === "message") { if (e.status !== "ok") gitNote(e.text || "已停止", true); refresh(); } else load();
       break;
     case "reload": return true;
   }

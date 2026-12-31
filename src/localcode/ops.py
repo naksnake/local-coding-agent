@@ -217,6 +217,27 @@ def check_tools() -> list[Check]:
     ]
 
 
+def check_git(root: Path, cfg: Config) -> list[Check]:
+    from .gitrepo import Git, GitError
+
+    git = Git(root, cfg)
+    if not git.is_repo():
+        return [Check("Git repository", "warn", "目前目錄不是 repo", "需要提交功能時執行 git init")]
+    try:
+        git.status()
+        missing = [k for k in ("user.name", "user.email")
+                   if not git._run("config", "--get", k, ok=(0, 1)).strip()]
+    except GitError as e:
+        return [Check("Git repository", "fail", str(e))]
+    if missing:
+        return [Check("Git 身分", "fail", f"未設定 {', '.join(missing)}",
+                      f'git config --global {missing[0]} "…"')]
+    try:
+        return [Check("Git repository", "ok", f"遠端 {git.remote()[1]}")]
+    except GitError as e:
+        return [Check("Git repository", "ok", "沒有遠端,無法推送", str(e))]
+
+
 def run_doctor(cfg: Config, client: LLMClient, runner: Runner = default_runner) -> list[Check]:
     res: list[Check] = []
     if cfg.sandbox.mode == "docker":
@@ -231,6 +252,8 @@ def run_doctor(cfg: Config, client: LLMClient, runner: Runner = default_runner) 
     if cfg.network.mode != "off":
         res.append(check_searxng(cfg))
     res += check_tools()
+    if shutil.which("git"):
+        res += check_git(Path.cwd(), cfg)
     return res
 
 

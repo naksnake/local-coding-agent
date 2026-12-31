@@ -101,6 +101,17 @@ details.tool{border:1px solid var(--line);border-radius:8px;background:var(--car
 #change-list summary button{font-size:12px;padding:1px 8px}
 #change-list pre{border-top:1px solid var(--line);max-height:50vh}
 #change-list .diff span{width:max-content;min-width:100%}
+#change-list input{flex:none;margin:0;accent-color:var(--accent)}
+#change-list summary small{color:var(--dim);flex:none}
+.git-row{display:flex;gap:8px;align-items:center;padding:8px 14px}
+.git-row select{flex:1;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px}
+.git-row span{flex:1}
+#git-note{white-space:pre-line;overflow-wrap:anywhere}#git-note.error{color:var(--del-t)}
+#commit{border-top:1px solid var(--line);padding-top:10px}
+#commit textarea{display:block;width:calc(100% - 28px);margin:0 14px;padding:8px 10px;background:var(--card);border:1px solid var(--line);border-radius:8px;resize:vertical}
+#history{border-top:1px solid var(--line);padding:8px 14px;font-size:13px;flex:none}
+#history summary{cursor:pointer;color:var(--dim)}
+#history div div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}#history code{margin-right:8px}
 ins{color:var(--add-t);text-decoration:none}del{color:var(--del-t);text-decoration:none}
 #fatal{position:fixed;inset:0;background:var(--bg);display:grid;place-items:center;text-align:center;padding:20px;z-index:9;white-space:pre-line}
 @media(max-width:1000px){#changes{position:fixed;inset:0 0 0 auto;width:min(480px,94vw);z-index:4;box-shadow:0 0 40px #0005}}

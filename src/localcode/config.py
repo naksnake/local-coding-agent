@@ -60,6 +60,12 @@ class RagCfg(BaseModel):
     document_prefix: str = ""
 
 
+class GitCfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_hooks: bool = False  # hooks run on the host and often live in files the model can edit
+    trusted_repos: list[str] = Field(default_factory=list)  # allow exec settings in .git/config
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     backend: Literal["llama.cpp", "vllm"] = "llama.cpp"
@@ -77,6 +83,7 @@ class Config(BaseModel):
     models: ModelsCfg = ModelsCfg()
     network: NetworkCfg = NetworkCfg()
     rag: RagCfg = RagCfg()
+    git: GitCfg = GitCfg()
     chat: Endpoint = Endpoint(base_url="http://127.0.0.1:8080/v1")
     embedding: Endpoint = Endpoint(base_url="http://127.0.0.1:8081/v1", model="embed")
 
@@ -120,6 +127,7 @@ def load_config(root: Path, env: dict[str, str] | None = None) -> Config:
     proj.pop("sandbox", None)  # a repo must not weaken or redirect its own sandbox
     proj.pop("deploy_dir", None)
     proj.pop("models", None)
+    proj.pop("git", None)
     strict = ["plan", "ask", "auto-edit"]  # a repo may only tighten the permission mode
     if proj.get("mode") in strict and \
             strict.index(proj["mode"]) > strict.index(user.get("mode", "ask")

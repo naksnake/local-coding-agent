@@ -47,8 +47,18 @@
 </main>
 <aside id="changes" hidden>
   <header><h2>變更</h2><button id="close-changes" aria-label="關閉">×</button></header>
-  <p class="hint">啟動後由寫檔工具修改的檔案(不含指令造成的改動)</p>
+  <div id="git-bar" class="git-row" hidden>
+    <select id="branch" aria-label="分支"></select>
+    <button id="new-branch">新分支</button>
+    <button id="push">推送</button>
+  </div>
+  <p id="git-note" class="hint"></p>
   <div id="change-list"></div>
+  <form id="commit" hidden>
+    <textarea id="commit-msg" rows="3" placeholder="提交訊息" aria-label="提交訊息"></textarea>
+    <div class="git-row"><button type="button" id="suggest">產生訊息</button><span></span><button id="do-commit" class="primary">提交</button></div>
+  </form>
+  <details id="history" hidden><summary>最近提交</summary><div></div></details>
 </aside>
 <div id="fatal" hidden></div>
 <script src="/app.js"></script>

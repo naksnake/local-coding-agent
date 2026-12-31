@@ -201,3 +201,8 @@ def test_doctor_service_down_and_docker(cfg, tmp_path, monkeypatch):
     assert all(c.status == "ok" for c in ops.check_docker(cfg, Rec(), tmp_path))
     out = ops.format_checks(ops.check_docker(cfg, Rec(info=1), tmp_path))
     assert "✗ Docker" in out and "→" in out
+
+
+def test_git_reads_work_in_container_with_foreign_owner(proj):
+    args = build_run_args("n", proj, Config().sandbox, 1000, 1000)
+    assert "GIT_CONFIG_KEY_0=safe.directory" in args and "GIT_CONFIG_VALUE_0=*" in args

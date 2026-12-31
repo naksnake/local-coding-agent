@@ -43,6 +43,9 @@ def build_system_prompt(root: Path, mode: str, tools: dict[str, Tool],
                         "parameters": t.parameters}, ensure_ascii=False)
             for t in tools.values())
         s += TEXT_MODE.format(tools=listing)
+    if "git_commit" in tools:
+        s += ("- Git: inspect with git_status / git_diff. Commit only when the user asks, with git_commit "
+              "and only the files that belong to the change. You cannot push; the user does that.\n")
     f = root / "LOCALCODE.md"
     if f.is_file():
         s += "\n# Project instructions (LOCALCODE.md)\n" + f.read_text(errors="replace")[:20_000]

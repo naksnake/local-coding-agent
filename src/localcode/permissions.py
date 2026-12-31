@@ -27,6 +27,7 @@ class Permissions:
         self.mode = mode
         self.confirm = confirm
         self.auto_bash = auto_bash  # non-interactive only: allow bash without prompting
+        self.auto_commit = False  # non-interactive only: allow git_commit / git_branch
         self.always: set[str] = set()
         self.show: Callable[[str], None] | None = None  # prints diffs of auto-approved writes
 
@@ -63,7 +64,8 @@ class Permissions:
         key = self._key(tool, args)
         # Taint: with web content in context, every write/command needs a fresh human yes.
         tainted = ctx.net.tainted
-        if not tainted and (key in self.always
+        once = tainted or tool.always_ask
+        if not once and (key in self.always
                             or (tool.kind == "write" and self.mode == "auto-edit")):
             if tool.kind == "write" and self.show:
                 self.show(detail)
@@ -72,13 +74,13 @@ class Permissions:
             if tainted:
                 return False, ("denied: web content is in context, so writes and commands need "
                                "interactive confirmation (/clear resets this)")
-            if tool.kind == "exec" and self.auto_bash:
+            if self.auto_commit if tool.always_ask else tool.kind == "exec" and self.auto_bash:
                 return True, ""
             return False, "denied: no interactive confirmation available (non-interactive mode)"
         title = f"{tool.name}(context 含網頁內容,需人工確認)" if tainted else tool.name
         ans = (self.confirm(title, detail) or "n").strip().lower()
         if ans in ("a", "always"):
-            if tainted or (tool.kind == "exec" and key == "bash:<unparsed>"):
+            if once or (tool.kind == "exec" and key == "bash:<unparsed>"):
                 return True, ""
             self.always.add(key)
             return True, ""

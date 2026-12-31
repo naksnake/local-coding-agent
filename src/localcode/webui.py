@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .agent import Ui
 from .config import Config
+from .gitrepo import Git, GitError, git_tools
 from .llm import LLMClient, LLMError, OpenAICompatClient
 from .models import ModelError, ModelManager
 from .net import clean_ctrl, visible
@@ -126,6 +127,7 @@ class WebApp:
         self.busy = ""
         self.pending: dict | None = None
         self.answer: str | None = None
+        self.git = Git(root, cfg)
         self._files: tuple[float, list[str]] = (0.0, [])
 
         def cancellable_runner(argv, *a, **kw):
@@ -211,7 +213,7 @@ class WebApp:
                 status, text = work()
             except KeyboardInterrupt:
                 status, text = "interrupted", ""
-            except (LLMError, ModelError) as e:
+            except (LLMError, ModelError, GitError) as e:
                 text = str(e)
             except Exception as e:
                 text = f"{type(e).__name__}: {e}"
@@ -337,6 +339,55 @@ class WebApp:
                 self.busy = ""
         self.emit({"type": "status"})
 
+    # ---- git -----------------------------------------------------------------------------
+    def git_state(self) -> dict:
+        if not self.git.is_repo():
+            return {"repo": False}
+        try:
+            st = self.git.status()
+            undo = {c["path"] for c in self.changes()}
+            for f in st["files"]:
+                f["undo"] = f["path"] in undo
+            try:
+                remote = self.git.remote()[1]
+            except GitError:
+                remote = ""
+            return st | {"repo": True, "log": self.git.log(8), "branches": self.git.branches(),
+                         "remote": remote, "compare": self.git.compare_url()}
+        except GitError as e:
+            return {"repo": True, "error": str(e), "files": []}
+
+    def git_action(self, work) -> dict:
+        """Run a user-triggered git command; never at the same time as a turn."""
+        self._begin("git")
+        try:
+            return {"ok": True, "text": work()}
+        except GitError as e:
+            raise ApiError(400, str(e)) from None
+        finally:
+            with self.cond:
+                self.busy = ""
+            self.emit({"type": "status"})
+
+    def git_init(self) -> str:
+        text = self.git.init()
+        self.agent.tools.update(git_tools())
+        return text
+
+    def git_switch(self, name: str) -> str:
+        self.git.switch(name)
+        if self.agent.ctx.index.exists():
+            self.agent.ctx.indexer.submit()
+        return f"目前分支:{name}"
+
+    def git_message(self, paths: list[str]) -> None:
+        def work():
+            text = self.git.suggest_message(self.agent.client, paths)
+            self.emit({"type": "commit_message", "text": text})
+            return "ok", ""
+
+        self._job("message", work)
+
     def files(self, q: str) -> list[str]:
         when, names = self._files
         if time.monotonic() - when > 5:
@@ -372,7 +423,7 @@ class WebApp:
                  "models": [i for i, r in mgr.registry().items() if r.get("role") == "chat"]}
         with self.cond:
             # While a turn runs, history is the state before it and its events are replayed.
-            running = self.busy in ("turn", "compact", "model")
+            running = self.busy in ("turn", "compact", "model", "message")
             return self.status() | extra | {
                 "messages": render_history(self.history), "pending": self.pending,
                 "seq": self.job_start if running else self.seq}
@@ -481,6 +532,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(app.state())
         elif url.path == "/api/status":
             self._json(app.status() | {"changes": app.changes()})
+        elif url.path == "/api/git":
+            self._json(app.git_state())
+        elif url.path == "/api/git/diff":
+            try:
+                self._json({"diff": visible(app.git.diff([q.get("path", "")])),
+                            "warnings": app.git.secret_warnings([q.get("path", "")])})
+            except GitError as e:
+                raise ApiError(400, str(e)) from None
         elif url.path == "/api/files":
             self._json(app.files(q.get("q", "")))
         elif url.path == "/api/events":
@@ -511,6 +570,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "需要 JSON 物件")
         app, path = self.server.app, urlsplit(self.path).path
         get = lambda k: str(data.get(k) or "")  # noqa: E731
+        raw = data.get("paths")
+        paths = [str(p) for p in raw] if isinstance(raw, list) else []
         routes = {
             "/api/message": lambda: app.send(get("text")),
             "/api/permission": lambda: app.reply(get("id"), get("answer")),
@@ -522,11 +583,16 @@ class Handler(BaseHTTPRequestHandler):
             "/api/model": lambda: app.use_model(get("id")),
             "/api/index": lambda: app.build_index(bool(data.get("rebuild"))),
             "/api/revert": lambda: app.revert(get("path")),
+            "/api/git/init": lambda: app.git_action(app.git_init),
+            "/api/git/commit": lambda: app.git_action(
+                lambda: "已提交 " + app.git.commit(paths, get("message"))),
+            "/api/git/branch": lambda: app.git_action(lambda: app.git_switch(get("name"))),
+            "/api/git/push": lambda: app.git_action(app.git.push),
+            "/api/git/message": lambda: app.git_message(paths),
         }
         if path not in routes:
             raise ApiError(404, "not found")
-        routes[path]()
-        self._json({"ok": True})
+        self._json(routes[path]() or {"ok": True})
 
 
 def serve(app: WebApp, port: int) -> Server:

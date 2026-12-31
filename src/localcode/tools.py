@@ -97,6 +97,7 @@ class Tool:
     name = ""
     description = ""
     kind = "read"
+    always_ask = False  # every call needs its own approval; "always" is not remembered
     properties: dict = {}
     required: list[str] = []
 
