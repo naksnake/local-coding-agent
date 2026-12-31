@@ -13,7 +13,7 @@ from test_models import DATA, mgr
 from localcode.agent import estimate_tokens
 from localcode.config import Config, load_config
 from localcode.download import Downloader, Policy
-from localcode.llm import LLMError
+from localcode.llm import ChatResponse, LLMError
 from localcode.models import ModelError
 from localcode.paths import is_sensitive
 from localcode.permissions import Permissions
@@ -252,3 +252,48 @@ def test_import_id_cannot_escape(tmp_path):
     (tmp_path / "x.gguf").write_bytes(DATA)
     with pytest.raises(ModelError, match="invalid model id"):
         mgr((tmp_path / "deploy", tmp_path / "m")).import_model(tmp_path / "x.gguf", "../../evil")
+
+
+# ---- second review ----
+def test_raw_json_tool_call(make_agent, proj):
+    retracted = []
+    (proj / "a.txt").write_text("AAA")
+    for txt in ('{"name": "read_file", "arguments": {"path": "a.txt"}}',
+                '```json\n{"name": "read_file", "arguments": {"path": "a.txt"}}\n```'):
+        a = make_agent([ChatResponse(content=txt), reply(content="done")])
+        a.ui.retract = lambda: retracted.append(1)  # noqa: B023
+        a.run_turn("x")
+        assert any("AAA" in str(m.get("content")) for m in a.messages if m["role"] == "tool"), txt
+
+    assert retracted == [1, 1]
+
+
+def test_json_answer_is_not_a_tool_call(make_agent):
+    txt = '{"name": "Alice", "arguments": {"x": 1}}'
+    a = make_agent([ChatResponse(content=txt)])
+    assert a.run_turn("give me json").text == txt
+    doc = 'Example:\n```json\n{"name": "read_file", "arguments": {"path": "a"}}\n```\nThat is how it works.'
+    a = make_agent([ChatResponse(content=doc)])
+    assert a.run_turn("explain").text == doc
+
+
+
+def test_trim_uses_server_token_counts(make_agent, proj):
+    for i in range(6):
+        (proj / f"f{i}").write_text(f"line of text {i}\n" * 300)
+    script = [ChatResponse(tool_calls=reply(call("read_file", {"path": f"f{i}"})).tool_calls,
+                           usage={"prompt_tokens": 0}) for i in range(6)]
+    a = make_agent(script, context_tokens=8000)
+    real = a.client.chat
+
+    def chat(messages, tools=None, on_token=None):
+        r = real(messages, tools, on_token)
+        chars = len(json.dumps(messages)) + len(json.dumps(tools or []))
+        r.usage = {"prompt_tokens": chars // 2}  # this model needs 2 chars per token
+        return r
+
+    a.client.chat = chat
+    a.run_turn("q")
+    sent = a.client.calls[-1]
+    assert (len(json.dumps(sent[0])) + len(json.dumps(sent[1]))) // 2 < 8000
+

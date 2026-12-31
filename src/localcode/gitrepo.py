@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from .config import Config
@@ -53,6 +54,7 @@ def redact(text: str) -> str:
 class Git:
     def __init__(self, root: Path, cfg: Config):
         self.root, self.cfg = Path(os.path.realpath(root)), cfg
+        self._checked = 0.0
 
     # ---- running git ----------------------------------------------------------------
     def _run(self, *args: str, ok: tuple[int, ...] = (0,), timeout: float = 60,
@@ -87,10 +89,13 @@ class Git:
 
     def _check(self) -> None:
         """Refuse repositories whose own config would execute programs, unless trusted."""
+        if time.monotonic() - self._checked < 1:  # several steps of one operation
+            return
         if not self.is_repo():
             raise GitError("這個專案還不是 Git repository(/git init 可建立)")
         trusted = {os.path.realpath(os.path.expanduser(p)) for p in self.cfg.git.trusted_repos}
         if str(self.root) in trusted:
+            self._checked = time.monotonic()
             return
         parts = self._run("config", "--list", "--show-scope", "-z").split("\0")
         for scope, entry in zip(parts[::2], parts[1::2], strict=False):
@@ -99,6 +104,7 @@ class Git:
             if scope in ("local", "worktree") and _EXEC_KEYS.match(key) and not harmless:
                 raise GitError(f"此 repo 的 .git/config 含會執行程式的設定({key})。確認可信後,"
                                f"在 ~/.localcode/config.toml 設定 [git] trusted_repos = [\"{self.root}\"]")
+        self._checked = time.monotonic()
 
     def _base(self) -> str:
         """HEAD, or the empty tree before the first commit."""
@@ -171,6 +177,9 @@ class Git:
         files = self.status()["files"]
         if paths is not None:
             files = [f for f in files if f["path"] in set(paths)]
+        return self._diff_of(files)
+
+    def _diff_of(self, files: list[dict]) -> str:
         shown = [f for f in files if not f["sensitive"]]
         tracked = [f["path"] for f in shown if not f["untracked"]]
         out = self._run("diff", *self._DIFF, self._base(), "--", *tracked) if tracked else ""
@@ -183,6 +192,22 @@ class Git:
             if f["sensitive"]:
                 out += f"({f['path']}: sensitive file, content hidden)\n"
         return out
+
+    @staticmethod
+    def _warnings(diff: str) -> list[str]:
+        """Possible secrets among the added lines of a diff produced by `_diff_of`."""
+        added: dict[str, list[str]] = {}
+        current = "?"
+        for ln in diff.splitlines():
+            if ln.startswith("diff --git "):
+                rest = ln[11:]  # "a/<path> b/<path>"
+                current = rest[2:2 + (len(rest) - 5) // 2]
+            elif ln.startswith("(new file ") and ln.endswith(")"):
+                current = ln[10:-1]
+            elif ln.startswith("+") and not ln.startswith("+++"):
+                added.setdefault(current, []).append(ln[1:])
+        return [f"{p} 可能含有密鑰({found})" for p, lines in added.items()
+                if (found := find_secret("\n".join(lines)))]
 
     def show(self, commit: str) -> str:
         self._check()
@@ -197,8 +222,8 @@ class Git:
 
     def log(self, count: int = 10) -> list[dict]:
         self._check()
-        if self.status()["initial"]:
-            return []
+        if not self._run("rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)).strip():
+            return []  # no commits yet
         raw = self._run("log", f"-{max(1, min(count, 50))}", "--date=short", "-z",
                         "--format=%h%x1f%an%x1f%ad%x1f%s")
         keys = ("hash", "author", "date", "subject")
@@ -211,8 +236,8 @@ class Git:
                          "--count=50", "refs/heads").split()
 
     # ---- writing -----------------------------------------------------------------------
-    def _committable(self, paths: list[str]) -> list[dict]:
-        st = self.status()
+    def _committable(self, paths: list[str], st: dict | None = None) -> list[dict]:
+        st = st or self.status()
         changed = {f["path"]: f for f in st["files"]}
         chosen = []
         for p in dict.fromkeys(os.path.normpath(p) for p in paths):
@@ -232,20 +257,18 @@ class Git:
         """What the user approves: branch, message, files, possible secrets and the diff."""
         if not message.strip():
             raise GitError("提交訊息是空的")
-        files = self._committable(paths)
-        lines = [f"分支:{self.status()['branch']}", f"訊息:{message.strip()}", "", "檔案:"]
+        st = self.status()
+        files = self._committable(paths, st)
+        diff = self._diff_of(files)
+        lines = [f"分支:{st['branch']}", f"訊息:{message.strip()}", "", "檔案:"]
         lines += [f"  {f['status']:<9}{f['path']}  (+{f['added']} -{f['removed']})" for f in files]
-        lines += [f"⚠ {w}" for w in self.secret_warnings([f["path"] for f in files])]
-        return "\n".join(lines) + "\n\n" + truncate(self.diff([f["path"] for f in files]), 30_000)
+        lines += [f"⚠ {w}" for w in self._warnings(diff)]
+        return "\n".join(lines) + "\n\n" + truncate(diff, 30_000)
 
     def secret_warnings(self, paths: list[str]) -> list[str]:
-        out = []
-        for p in paths:
-            added = "\n".join(ln[1:] for ln in self.diff([p]).splitlines()
-                              if ln.startswith("+") and not ln.startswith("+++"))
-            if found := find_secret(added):
-                out.append(f"{p} 可能含有密鑰({found})")
-        return out
+        wanted = set(paths)
+        return self._warnings(self._diff_of([f for f in self.status()["files"]
+                                             if f["path"] in wanted]))
 
     def commit(self, paths: list[str], message: str) -> str:
         """Commit exactly `paths` (anything else the user staged stays staged)."""
@@ -257,7 +280,13 @@ class Git:
                     not os.environ.get("GIT_AUTHOR_" + key[5:].upper()):
                 raise GitError(f"尚未設定 Git 身分:git config --global {key} \"…\"")
         self._run("add", "--", *names, write=True)
-        self._run("commit", "--quiet", "--only", "-m", message.strip(), "--", *names, write=True)
+        try:
+            self._run("commit", "--quiet", "--only", "-m", message.strip(), "--", *names, write=True)
+        except GitError as e:
+            if re.search(r"gpg|sign", str(e), re.I):
+                raise GitError(f"{e}\n提交簽章失敗:請先在終端機簽一次(讓金鑰密碼被快取),"
+                               "或檢查 commit.gpgsign / user.signingkey 設定。") from None
+            raise
         return self._run("log", "-1", "--format=%h %s").strip()
 
     def create_branch(self, name: str) -> str:
@@ -300,11 +329,11 @@ class Git:
             raise GitError(text) from None
         return f"已推送 {st['branch']} 到 {url}"
 
-    def compare_url(self) -> str:
+    def compare_url(self, st: dict | None = None) -> str:
         """Page to open a pull / merge request for the current branch, if the host is known."""
         try:
             _, url = self.remote()
-            st = self.status()
+            st = st or self.status()
         except GitError:
             return ""
         m = re.match(r"(?:https?://(?:\*\*\*@)?|ssh://(?:\*\*\*@)?|(?:[\w.-]+@)?)([\w.-]+)(?::\d+)?[:/]"
@@ -321,11 +350,14 @@ class Git:
     def init(self) -> str:
         if self.is_repo():
             raise GitError("已經是 Git repository")
-        self._run("init", "--quiet", "-b", "main", write=True)
+        try:
+            self._run("init", "--quiet", "-b", "main", write=True)
+        except GitError:  # git older than 2.28 has no -b
+            self._run("init", "--quiet", write=True)
         ignore = self.root / ".gitignore"
         if not ignore.exists():
             ignore.write_text(DEFAULT_IGNORE)
-        return "已建立 Git repository(分支 main),並確認有 .gitignore"
+        return "已建立 Git repository,並確認有 .gitignore"
 
     def suggest_message(self, client: LLMClient, paths: list[str]) -> str:
         files = self._committable(paths)

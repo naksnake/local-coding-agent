@@ -46,7 +46,8 @@ docker build -t localcode-sandbox deploy/sandbox
 docker build --build-arg http_proxy=http://proxy:3128 --build-arg https_proxy=http://proxy:3128 -t localcode-sandbox deploy/sandbox
 ```
 
-專案需要其他工具(Go、Java、pytest…)時,加進 `deploy/sandbox/Dockerfile` 再重新 build;
+映像以 Ubuntu 24.04 為基底,內含 Python 3.12、pytest、Node.js 18、npm、git、ripgrep(約 670 MB)。
+專案需要其他工具或套件(Go、Java、`pip install …`)時,加進 `deploy/sandbox/Dockerfile` 再重新 build;
 沙盒沒有網路,執行期間無法安裝套件。
 
 ## 4. 啟動模型(二選一)
@@ -138,7 +139,7 @@ localcode web --open
 ### Git 的安全規則
 
 - 模型每次提交、開分支都要你同意,沒有「不再詢問」;模型**不能推送**。推送永遠不會 force。
-- `.env`、私鑰等敏感檔不顯示內容、不可提交;內容疑似含密鑰時,模型提交的確認畫面、`/commit` 與面板展開的 diff 都會警告。
+- `.env`、私鑰等敏感檔不顯示內容、不可提交;內容疑似含密鑰時,提交前一定會警告並再次確認。
 - **Git hooks 預設不執行**,因為 hook 會在你的主機上跑,而 `.husky/` 之類的檔案模型改得到。
   信任後可開啟(Git LFS 使用者需要開,否則大檔不會上傳):
   ```toml

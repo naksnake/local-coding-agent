@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -247,3 +248,42 @@ def test_works_without_git(proj, web, monkeypatch):  # noqa: F811
     w = web()
     assert w.req("GET", "/api/git")[1] == {"repo": False} and "git_commit" not in w.app.agent.tools
     assert os.path.isdir(proj)
+
+
+def test_many_files_few_git_calls(repo, monkeypatch):
+    for i in range(30):
+        (repo / f"f{i}.py").write_text("x\n")
+    g = git(repo)
+    n = []
+    real = Git._run
+    monkeypatch.setattr(Git, "_run", lambda self, *a, **k: (n.append(a[0]), real(self, *a, **k))[1])
+    g.describe_commit([f"f{i}.py" for i in range(30)], "m")
+    assert len(n) < 40, len(n)
+
+
+
+def test_web_commit_warns_about_secrets(repo, web):  # noqa: F811
+    (repo / "a.py").write_text("key = 'ghp_abcdefghijklmnopqrstuvwxyz123456'\n")
+    w = web()
+    status, body = w.post("git/commit", paths=["a.py"], message="m")
+    assert status == 409 and "密鑰" in json.dumps(body, ensure_ascii=False)
+    assert w.post("git/commit", paths=["a.py"], message="m", force=True)[0] == 200
+
+
+
+def test_unexpected_error_is_json(web, monkeypatch):  # noqa: F811
+    w = web()
+    monkeypatch.setattr(w.app, "git_state", lambda: 1 / 0)
+    status, body = w.req("GET", "/api/git")
+    assert status == 500 and "error" in body
+
+
+
+def test_signing_failure_has_a_hint(repo, tmp_path):
+    (tmp_path / "gitconfig").write_text(
+        "[user]\nname=T\nemail=t@example.com\nsigningkey=NOPE\n[commit]\ngpgsign=true\n"
+        "[gpg]\nprogram=/bin/false\n")
+    (repo / "a.py").write_text("x = 2\n")
+    with pytest.raises(GitError, match="簽章失敗"):
+        git(repo).commit(["a.py"], "m")
+    assert sh(repo, "status", "--short").strip()

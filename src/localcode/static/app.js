@@ -24,7 +24,7 @@ async function api(path, body) {
   });
   if (res.status === 401) fatal("權杖無效或已過期。\n請用終端機印出的完整網址重新開啟。");
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { data });
   return data;
 }
 const act = async (path, body) => {
@@ -235,9 +235,12 @@ function commitState() {
   for (const id of ["branch", "new-branch"]) $(id).disabled = !!busy;
   $("push").disabled = !!busy || !git.remote || !git.log?.length || (!!git.upstream && !git.ahead);
 }
+let gitLoad = 0;
 async function showChanges(session) {
   let g;
+  const turn = ++gitLoad;
   try { g = await api("git"); } catch { return; }
+  if (turn !== gitLoad) return; // a newer refresh is on its way
   git = g;
   const list = $("change-list"), open = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.path));
   $("git-bar").hidden = $("commit").hidden = !g.repo || !!g.error;
@@ -268,6 +271,7 @@ async function showChanges(session) {
     }
   }
   $("count").textContent = g.repo && !g.error ? g.files.length : session.length;
+  $("branch-name").textContent = g.repo && !g.error ? g.branch : "";
   list.replaceChildren(...rows);
   if (g.repo && !g.error && !g.files.length) list.append(el("p", "hint", "沒有未提交的變更。"));
   for (const d of list.querySelectorAll("details")) if (open.has(d.dataset.path)) d.open = true;
@@ -277,7 +281,11 @@ async function gitAct(what, body, ask) {
   if (ask && !confirm(ask)) return null;
   gitNote("處理中…");
   try { const r = await api("git/" + what, body); gitNote(r.text || ""); return r; }
-  catch (e) { gitNote(e.message, true); return null; }
+  catch (e) {
+    const w = e.data?.warnings;
+    if (w && confirm(`${w.join("\n")}\n\n確定仍要提交?`)) return gitAct(what, { ...body, force: true });
+    gitNote(w ? "已取消提交。" : e.message, true); return null;
+  }
 }
 $("commit-msg").oninput = commitState;
 $("commit").onsubmit = async e => {
@@ -324,6 +332,7 @@ function onEvent(e) {
   switch (e.type) {
     case "user": endText(); add(el("div", "user", e.text)); setBusy("turn"); if (!$("title").dataset.set) setTitle(e.text); break;
     case "token": onToken(e.text); break;
+    case "retract": if (frame) { cancelAnimationFrame(frame); frame = 0; } live?.remove(); live = null; liveText = ""; break;
     case "info": note(e.text); break;
     case "warn": note(e.text, "warn"); break;
     case "tool_start": endText(); lastCard = cards[e.id] = add(toolCard(e.name, e.args)); break;

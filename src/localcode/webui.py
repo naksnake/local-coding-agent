@@ -39,9 +39,9 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, **extra):
         super().__init__(message)
-        self.status = status
+        self.status, self.extra = status, extra
 
 
 class CancellableClient(LLMClient):
@@ -105,6 +105,9 @@ class WebUi(Ui):
 
     def warn(self, s):
         self.emit({"type": "warn", "text": clean_ctrl(s)})
+
+    def retract(self):
+        self.emit({"type": "retract"})
 
     def tool_start(self, name, args, id=""):
         self._check()
@@ -353,7 +356,7 @@ class WebApp:
             except GitError:
                 remote = ""
             return st | {"repo": True, "log": self.git.log(8), "branches": self.git.branches(),
-                         "remote": remote, "compare": self.git.compare_url()}
+                         "remote": remote, "compare": self.git.compare_url(st)}
         except GitError as e:
             return {"repo": True, "error": str(e), "files": []}
 
@@ -368,6 +371,11 @@ class WebApp:
             with self.cond:
                 self.busy = ""
             self.emit({"type": "status"})
+
+    def git_commit(self, paths: list[str], message: str, force: bool) -> str:
+        if not force and (warnings := self.git.secret_warnings(paths)):
+            raise ApiError(409, "提交內容可能含有密鑰", warnings=warnings)
+        return "已提交 " + self.git.commit(paths, message)
 
     def git_init(self) -> str:
         text = self.git.init()
@@ -506,9 +514,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             fn()
         except ApiError as e:
-            self._json({"error": str(e)}, e.status)
+            self._json({"error": str(e), **e.extra}, e.status)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
+        except Exception as e:  # a bug must reach the page as a message, not a dropped connection
+            try:
+                self._json({"error": f"內部錯誤:{type(e).__name__}: {e}"}, 500)
+            except OSError:
+                pass
 
     def do_GET(self) -> None:
         self._run(self._get)
@@ -585,7 +598,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/revert": lambda: app.revert(get("path")),
             "/api/git/init": lambda: app.git_action(app.git_init),
             "/api/git/commit": lambda: app.git_action(
-                lambda: "已提交 " + app.git.commit(paths, get("message"))),
+                lambda: app.git_commit(paths, get("message"), data.get("force") is True)),
             "/api/git/branch": lambda: app.git_action(lambda: app.git_switch(get("name"))),
             "/api/git/push": lambda: app.git_action(app.git.push),
             "/api/git/message": lambda: app.git_message(paths),

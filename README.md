@@ -42,7 +42,7 @@ hooks 預設不執行;敏感檔不顯示、不提交。細節見 [SETUP.md](SETU
 
 ## Docker 沙盒與服務(S2)
 ```bash
-docker build -t localcode-sandbox deploy/sandbox   # 沙盒映像(python/node/git/ripgrep)
+docker build -t localcode-sandbox deploy/sandbox   # 沙盒映像(Ubuntu 24.04:python/pytest/node/git/ripgrep)
 uv run localcode init       # 互動精靈:產生 ~/.localcode/config.toml 與 deploy/.env
 uv run localcode up         # 啟動推論服務(--search 另啟 SearXNG);down 停止
 uv run localcode doctor     # 檢查 Docker、服務、tool calling、ripgrep、git 並給修復建議

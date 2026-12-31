@@ -83,11 +83,41 @@ def validate_args(schema: dict, args: dict) -> tuple[dict, str | None]:
 _TC_RE = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|\Z)", re.S)
 
 
-def extract_text_tool_calls(text: str) -> tuple[str, list[ToolCall]]:
+def _bare_json_calls(text: str, known: set[str]) -> list[ToolCall]:
+    """Some local models print the call as plain JSON instead of using tags. Accept it only when
+    the whole reply is such JSON (optionally fenced, one object per line) naming a known tool."""
+    body = text.strip()
+    m = _FENCE.match(body)
+    if m:
+        body = m.group(1).strip()
+    if not body.startswith("{"):
+        return []
+    try:
+        objs = [json.loads(body)]
+    except json.JSONDecodeError:
+        try:
+            objs = [json.loads(ln) for ln in body.splitlines() if ln.strip()]
+        except json.JSONDecodeError:
+            return []
+    calls = []
+    for d in objs:
+        args = d.get("arguments", d.get("parameters")) if isinstance(d, dict) else None
+        if not isinstance(args, dict) or d.get("name") not in known or set(d) - {
+                "name", "arguments", "parameters", "id", "type"}:
+            return []
+        calls.append(ToolCall(d["name"], json.dumps(args)))
+    return calls
+
+
+def extract_text_tool_calls(text: str, known: set[str] | None = None) -> tuple[str, list[ToolCall]]:
     """Parse `<tool_call>{"name":..., "arguments":{...}}</tool_call>` blocks.
 
     Malformed blocks become ToolCall(name="") so the agent can report the error.
+    Without tags, a reply that is nothing but JSON calls to `known` tools is accepted too.
     """
+    if "<tool_call>" not in text:
+        calls = _bare_json_calls(text, known) if known else []
+        return ("", calls) if calls else (text, [])
     calls: list[ToolCall] = []
     for m in _TC_RE.finditer(text):
         body = m.group(1)

@@ -27,6 +27,7 @@ class Ui:
     def token(self, s: str) -> None: ...
     def info(self, s: str) -> None: ...
     def warn(self, s: str) -> None: ...
+    def retract(self) -> None: ...  # the text just streamed was a tool call, not prose
     def tool_start(self, name: str, args: dict, id: str = "") -> None: ...
     def tool_result(self, name: str, text: str, id: str = "") -> None: ...
 
@@ -72,6 +73,8 @@ class Agent:
         self.messages: list[dict] = messages or []
         self._saved = len(self.messages)
         self.last_usage: dict = {}
+        self._ratio = 1.3  # real tokens per estimated token; code is denser than prose
+        self._sent_est = 0
         self._check_taint()
 
     # ---- history -------------------------------------------------------
@@ -114,7 +117,8 @@ class Agent:
                                    self.cfg.tool_call_mode == "text")
 
     def token_estimate(self) -> int:
-        return estimate_tokens([{"content": self.system_prompt()}, *self.messages])
+        est = estimate_tokens([{"content": self.system_prompt()}, *self.messages])
+        return int(est * self._ratio)
 
     # ---- one user turn -------------------------------------------------
     def run_turn(self, user_text: str) -> TurnResult:
@@ -133,11 +137,14 @@ class Agent:
                     del self.messages[self._saved:]  # only what was never answered
                     return TurnResult("error", str(e))
                 self.last_usage = resp.usage or self.last_usage
+                if resp.usage.get("prompt_tokens") and self._sent_est:
+                    self._ratio = min(4.0, max(1.0, resp.usage["prompt_tokens"] / self._sent_est))
                 self._warn_context()
                 content, calls = resp.content, resp.tool_calls
-                if not calls and self.cfg.tool_call_mode in ("auto", "text") \
-                        and "<tool_call>" in content:
-                    content, calls = extract_text_tool_calls(content)
+                if not calls and self.cfg.tool_call_mode in ("auto", "text"):
+                    content, calls = extract_text_tool_calls(content, set(self.tools))
+                    if calls and not content:
+                        self.ui.retract()
                 if resp.finish_reason == "length":
                     self.ui.warn("輸出因 max_tokens / context 上限被截斷 (finish_reason=length)")
                     if calls:  # truncated call is unreliable
@@ -169,8 +176,10 @@ class Agent:
     def _payload(self, schemas) -> list[dict]:
         system = {"role": "system", "content": self.system_prompt()}
         fixed = estimate_tokens([system]) + estimate_tokens(schemas or [])
-        budget = int(self.cfg.context_tokens * 0.75) - fixed
-        return [system, *trim_tool_outputs(self.messages, budget)]
+        budget = int(self.cfg.context_tokens * 0.75 / self._ratio) - fixed
+        kept = trim_tool_outputs(self.messages, budget)
+        self._sent_est = fixed + estimate_tokens(kept)
+        return [system, *kept]
 
     def _record_step(self, content, calls, results, text_mode):
         if text_mode:
